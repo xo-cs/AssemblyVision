@@ -48,3 +48,27 @@ time, the release stillness, whether the VLM check of candidates is on, and the 
 
 One annotator; one video; a held out set of 30 frames and one 2 minute clip is small (one frame is about 3 points). The VLM
 answers about gaze and hands may share errors with the person, since both look at the same frames.
+
+## Amendment 1 (2026-11-30, after dev score 1, before the v2 recompute and dev score 2)
+
+Dev score 1 (logged): #9 v2 0.815, #10 v2 0.667, #7 and #8 v2 no system event in the dev clip. Decided by Khurshid.
+
+**Dev score 2 reports several variants as separate rows; it counts as one dev score** (the limit of 3 stays). The
+variants are computed in one recompute of measures_v2 with --variants; the frames and events of every variant are stored.
+
+- Tool events (#7, #8): **current** (OWLv2 threshold 0.20, the 1 s check: four hand crops over about 1 s);
+  **(a)** no VLM check; **(b)** a before and after check: two hand crops about 0.5 s before and after the candidate
+  (the 5 frames per second samples at 0.6 s), "Is the hand empty in the first image and holding an object in the
+  second?" for a pickup, "Is an object in the hand in the first image and released in the second?" for a placement;
+  **(c)** the OWLv2 threshold one step (0.05) lower, 0.15, with the current check.
+- Gaze and both hands (#9, #10), asked at the label frames: **(d)** current (worker crop and full frame, 448 px);
+  **(e)** as (d) plus a third image, an upscaled crop around the head and both hands; **(f)** the speed setting: the
+  full frame at 256 px instead of 448 px (the worker crop stays at 448 px).
+
+**Speed changes that apply to every variant:** the video is decoded in its own thread; OWLv2 runs only on the 5 frames per
+second samples where a wrist moves (wrist speed relative to the hip at or above 0.3 torso lengths per second, the v1
+motion.hand_active, within 0.4 s of the sample); the other samples keep the holding state of the samples around them.
+Gaze and both hands were already one VLM call per frame.
+
+After dev score 2 Khurshid picks one tool variant and one gaze variant; the settings are fixed, committed and tagged
+(measurements-v2-freeze) before the held out labels exist.
