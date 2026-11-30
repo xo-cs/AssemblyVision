@@ -23,3 +23,27 @@ tracking plus the stage, not 258 s plus the stage. The QiSens number comes from 
   placements come from detector flicker (crowbar 18, impact wrench 9, wrench 6 of 53 candidates). The VLM check dropped
   all 53 (inspected visually: the crops were correct and no hand picked up or put down anything in them).
 - Gaze and both hands: 313 of 325 answers from the VLM, 12 from the keypoint fallback.
+
+## Speed work of rule amendment 1 (2026-11-30, public runs, GPU1 only)
+
+Decoding in its own thread; OWLv2 only on samples with a moving wrist (0.3 torso lengths/s within 0.4 s). The VLM was
+already one call per frame for gaze and both hands. Time split: decode is the wall time of the reader thread (it waits when
+the queue is full), OWLv2 the time inside the detector, VLM busy the time from the first to the last answer.
+
+| run (video) | setting | stage s | decode s | OWLv2 s (samples) | VLM busy s (requests) | per second of video |
+| --- | --- | --- | --- | --- | --- | --- |
+| process_480p30, 326 s, 854x480 | before (one loop, OWLv2 on every sample) | 236.7 | 115.8 with OWLv2 | (1362) | 115.7 after decoding | 0.73 |
+| process_480p30 | amendment 1 defaults (full frame 448 px, 1 per second) | 219.0 | 85.6 | 84.5 (1037) | 212.9 (364) | 0.67 |
+| process_480p30 | full frame 256 px (variant (f)) | 200.2 | 84.5 | 83.6 (1037) | 194.6 (364) | 0.61 |
+| process_480p30 | full frame 256 px, gaze and hands every 2 s (labelled frames always) | 142.4 | 84.7 | 84.3 (1037) | 136.6 (217) | 0.44 |
+| joined train domain clips, 257 s, 1920x1080 | amendment 1 defaults | 204.3 | 100.9 | 97.8 (1104) | 198.6 (316) | 0.79 |
+
+Alone on GPU1 (48 public frames, 4 slots): a gaze and hands request takes 0.46 s at 448 px for both images, 0.32 s with the
+full frame at 256 px; OWLv2 handles 21 hand crops per second (full half precision is not faster). The stage is bound by
+the VLM; at 5 samples per second OWLv2 alone needs about 0.26 s per second of video on GPU1, so 150 s for 596 s is not
+reachable on one GPU with these models.
+
+Answer changes on the public run (no labels, so no accuracy): with the same settings, parallel VLM slots alone change
+14 of 325 answers; the 256 px full frame keeps 286 of 325 gaze and 275 of 325 both hands answers; the per phase both hands
+shares move by up to 5 points (up to 11 points with one answer every 2 s). The moving wrist filter keeps 45 of the 53
+earlier candidates within 1 s and finds 44 in all (no event survives the check in either case).

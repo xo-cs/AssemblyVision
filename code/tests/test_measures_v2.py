@@ -146,7 +146,12 @@ class TestScorer(unittest.TestCase):
         r = {"annotators": {"khurshid": {"labels": 30, "told": 29, "scored": 25, "coverage": 0.86, "agreement": 0.72}},
              "v2": {"khurshid": {"labels": 30, "told": 29, "scored": 29, "coverage": 1.0, "agreement": 0.79}}}
         rows = SM.fmt_v2(9, r)
-        self.assertEqual(rows[0][2], "meets the target")
+        self.assertEqual(rows[0][0], "current")
+        self.assertEqual(rows[0][3], "meets the target")
+        r2 = {**r, "v2_variants": {"e_head_hands_crop": {"khurshid": {**r["v2"]["khurshid"], "agreement": 0.5}}}}
+        rows = SM.fmt_v2(9, r2)
+        self.assertEqual([(x[0], x[3]) for x in rows], [("current", "meets the target"), ("e_head_hands_crop", "misses the target")])
+        self.assertEqual(SM.summary_v2({"results": {"9": r2}})["9 v2 e_head_hands_crop khurshid"]["agreement"], 0.5)
         self.assertEqual(SM.fmt_v2(3, r), [])
         s = SM.summary_v2({"results": {"9": r}})
         self.assertEqual(s["9 v2 khurshid"]["agreement"], 0.79)

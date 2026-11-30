@@ -80,32 +80,40 @@ def stays_still(track: list[tuple[float, np.ndarray]], t_end: float, torso: floa
     return float(np.max(np.linalg.norm(a - a[0], axis=1))) < s["still_torso"] * torso
 
 
-def events_from(samples: list[dict], tools: set[str], s: dict) -> list[dict]:
-    """Candidate events of one subject. samples: [{"t", "torso", "wrists": {"left": xy or None, ...},
-    "dets": [(label, box xyxy, score)]}] in time order (frame pixels)."""
+def held_episodes(samples: list[dict], s: dict, thr: float = 0.0) -> list[dict]:
+    """[{"hand", "label", "start_s", "end_s"}]: the holdings of both wrists, from detections scoring at least thr."""
     out = []
     times = np.array([x["t"] for x in samples], float)
     for hand in ("left", "right"):
         held = []
         for x in samples:
             w, pad = x["wrists"].get(hand), s["hold_dist_torso"] * x["torso"]
-            cand = [(sc, lab) for lab, box, sc in x["dets"] if w is not None and near(box, w, pad)]
+            cand = [(sc, lab) for lab, box, sc in x["dets"] if sc >= thr and w is not None and near(box, w, pad)]
             held.append(max(cand)[1] if cand else None)
-        for h in holdings(times, held, s):
-            torso = float(np.median([x["torso"] for x in samples]))
-            if h["label"] in tools:
-                out.append({"kind": "pickup", "hand": hand, "t_s": round(h["start_s"], 2), "object": h["label"],
-                            "held_s": round(h["end_s"] - h["start_s"], 2)})
-            track = []
-            for x in samples:                             # the nearest box of this label to the wrist at the release
-                ref = next((y["wrists"].get(hand) for y in samples if abs(y["t"] - h["end_s"]) < 1e-6), None)
-                boxes = [b for lab, b, _ in x["dets"] if lab == h["label"]]
-                if boxes and ref is not None:
-                    c = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in boxes]
-                    track.append((x["t"], np.asarray(min(c, key=lambda q: np.hypot(q[0] - ref[0], q[1] - ref[1])))))
-            if stays_still(track, h["end_s"], torso, s):
-                out.append({"kind": "placement", "hand": hand, "t_s": round(h["end_s"], 2), "object": h["label"],
-                            "held_s": round(h["end_s"] - h["start_s"], 2)})
+        out += [{"hand": hand, **h} for h in holdings(times, held, s)]
+    return out
+
+
+def events_from(samples: list[dict], tools: set[str], s: dict, thr: float = 0.0) -> list[dict]:
+    """Candidate events of one subject. samples: [{"t", "torso", "wrists": {"left": xy or None, ...},
+    "dets": [(label, box xyxy, score)]}] in time order (frame pixels); only detections scoring at least thr count."""
+    out = []
+    torso = float(np.median([x["torso"] for x in samples])) if samples else 0.0
+    for h in held_episodes(samples, s, thr):
+        hand = h["hand"]
+        if h["label"] in tools:
+            out.append({"kind": "pickup", "hand": hand, "t_s": round(h["start_s"], 2), "object": h["label"],
+                        "held_s": round(h["end_s"] - h["start_s"], 2)})
+        ref = next((y["wrists"].get(hand) for y in samples if abs(y["t"] - h["end_s"]) < 1e-6), None)
+        track = []
+        for x in samples:                                 # the box of this label nearest to the wrist at the release
+            boxes = [b for lab, b, sc in x["dets"] if lab == h["label"] and sc >= thr]
+            if boxes and ref is not None:
+                c = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in boxes]
+                track.append((x["t"], np.asarray(min(c, key=lambda q: np.hypot(q[0] - ref[0], q[1] - ref[1])))))
+        if stays_still(track, h["end_s"], torso, s):
+            out.append({"kind": "placement", "hand": hand, "t_s": round(h["end_s"], 2), "object": h["label"],
+                        "held_s": round(h["end_s"] - h["start_s"], 2)})
     return sorted(out, key=lambda e: e["t_s"])
 
 
@@ -145,6 +153,42 @@ def gaze_hands_prompt() -> str:
             "1. gaze: where does the worker look, as seen in the image? One of: " + ", ".join(GAZE_SET) + ".\n"
             "2. both_hands: are both hands doing the task? One of: " + ", ".join(HANDS_SET) + ". " + HANDS_RULE + "\n"
             "Answer with JSON only.")
+
+
+def gaze_hands_prompt_extra() -> str:
+    """Variant (e): the same question with a third image, an upscaled view of the head and both hands."""
+    return gaze_hands_prompt().replace("the second image is the full frame for context.",
+                                       "the second image is the full frame for context; the third image is a closer view "
+                                       "of the same worker's head and hands.")
+
+
+def before_after_prompt(kind: str) -> str:
+    """Variant (b): two hand crops, about 0.5 s before and after the candidate."""
+    q = ("Is the hand empty in the first image and holding an object in the second?" if kind == "pickup" else
+         "Is an object in the hand in the first image and released in the second?")
+    return ("The two images show one worker's hands in a train bogie maintenance workshop, about one second apart, in time "
+            f"order. {q} Answer yes, no or cannot see, as JSON.")
+
+
+def encode_up(img: np.ndarray, px: int) -> str:
+    """As encode, but small crops are also enlarged to px on the long side (variant (e))."""
+    import cv2
+    h, w = img.shape[:2]
+    k = px / max(h, w)
+    if k > 1:
+        img = cv2.resize(img, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_CUBIC)
+    return jpeg(img, px)
+
+
+def head_hands_box(xy: np.ndarray, valid: np.ndarray, torso: float, w: int, h: int, margin: float = 0.3):
+    """The box around the visible face keypoints (0 to 4) and wrists (9, 10), grown by margin torso lengths; or None."""
+    pts = [xy[j] for j in (0, 1, 2, 3, 4, L_WRI, R_WRI) if valid[j] and np.isfinite(xy[j]).all()]
+    if len(pts) < 2 or not torso:
+        return None
+    p = np.asarray(pts, float)
+    (x0, y0), (x1, y1) = p.min(0) - margin * torso, p.max(0) + margin * torso
+    x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(w, int(x1)), min(h, int(y1))
+    return (x0, y0, x1, y1) if x1 - x0 >= 16 and y1 - y0 >= 16 else None
 
 
 def event_prompt(kind: str) -> str:

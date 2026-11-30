@@ -280,14 +280,24 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
                 per[user] = res
             out[n] = {"annotators": per, "task": frames_task}    # one annotator (khurshid) since 2026-11-28
         if v2 is not None:
-            ans = {int(r["frame"]): r for r in v2["frames"]}
-            for n, col, key in ((9, "hands", "both_hands"), (10, "gaze", "gaze")):
-                per = {}
-                for user, rows in frames.items():
-                    pick = lambda r: (ans.get(int(r["frame"])) or {}).get(key)
-                    per[user] = agreement([(r[col] if r[col] != "cannot see" else CANNOT,
-                                            None if pick(r) in (None, "cannot see") else pick(r)) for r in rows])
+            def frame_scores(answers):
+                ans = {int(r["frame"]): r for r in answers}
+                res = {}
+                for n, col, key in ((9, "hands", "both_hands"), (10, "gaze", "gaze")):
+                    per = {}
+                    for user, rows in frames.items():
+                        pick = lambda r: (ans.get(int(r["frame"])) or {}).get(key)
+                        per[user] = agreement([(r[col] if r[col] != "cannot see" else CANNOT,
+                                                None if pick(r) in (None, "cannot see") else pick(r)) for r in rows])
+                    res[n] = per
+                return res
+            for n, per in frame_scores(v2["frames"]).items():
                 out.setdefault(n, {"annotators": {}, "task": frames_task})["v2"] = per
+            for name, answers in ((v2.get("variants") or {}).get("gaze_hands") or {}).items():
+                if name == "d_current":                 # the main v2 row
+                    continue
+                for n, per in frame_scores(answers).items():
+                    out[n].setdefault("v2_variants", {})[name] = per
     wrists = {f.stem: VL.read(f) for f in sorted((base / "wrists").glob("*.csv"))}
     if wrists:
         boxes = subject_boxes(m_all, root)
@@ -319,10 +329,15 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
                 per[user] = {"labels": len(marks), **match_events(marks, st)}
             out[n] = {"annotators": per, "task": events_task}
             if v2 is not None:
-                st2 = [e["t_s"] for e in v2["events"] if e["kind"] == sk and win["time_s"] <= e["t_s"] <= win["end_s"]]
-                out[n]["v2"] = {u: {"labels": sum(r["kind"] == kind for r in rows),
-                                    **match_events([float(r["time_s"]) for r in rows if r["kind"] == kind], st2)}
-                                for u, rows in events.items()}
+                def ev_scores(evs):
+                    st2 = [e["t_s"] for e in evs if e["kind"] == sk and win["time_s"] <= e["t_s"] <= win["end_s"]]
+                    return {u: {"labels": sum(r["kind"] == kind for r in rows),
+                                **match_events([float(r["time_s"]) for r in rows if r["kind"] == kind], st2)}
+                            for u, rows in events.items()}
+                out[n]["v2"] = ev_scores(v2["events"])
+                for name, v in ((v2.get("variants") or {}).get("tools") or {}).items():
+                    if name != "current":
+                        out[n].setdefault("v2_variants", {})[name] = ev_scores(v["events"])
         per = {}
         for user, rows in events.items():
             starts = [float(r["time_s"]) for r in rows if r["kind"] == "cycle start"]
@@ -485,17 +500,18 @@ def score(root: Path, gt_path: Path | None, label_set: str = "dev", v2: dict | N
             "results": {str(k): v for k, v in out.items()}}
 
 
-def fmt_v2(n: int, r: dict | None) -> list[tuple[str, str, str]]:
-    """(annotator, v2 result text, verdict) of #7 to #10; [] for the others or without v2 answers."""
+def fmt_v2(n: int, r: dict | None) -> list[tuple[str, str, str, str]]:
+    """(variant, annotator, v2 result text, verdict) of #7 to #10; [] for the others or without v2 answers."""
     if n not in (7, 8, 9, 10) or not r or "v2" not in r:
         return []
     rows = []
-    for user, x in r["v2"].items():
+    blocks = [("current", r["v2"]), *(r.get("v2_variants") or {}).items()]
+    for var, user, x in [(var, u, x) for var, per in blocks for u, x in per.items()]:
         if n in (7, 8):
             t = f"{x['marks']} marks, {x['events']} system events, {x['matched']} matched: recall {x['recall']}, precision {x['precision']}"
         else:
             t = f"{x['labels']} labels, {x['told']} not 'cannot see', {x['scored']} with a system answer: agreement {x['agreement']}"
-        rows.append((user, t, verdict(n, x)))
+        rows.append((var, user, t, verdict(n, x)))
     return rows
 
 
@@ -557,8 +573,8 @@ def markdown(res: dict) -> str:
         r = res["results"].get(str(n))
         for user, text, v in fmt(n, r):
             L.append(f"| {n} | {NAMES[n]} | v1 | {user} | {text} | {TARGETS[n]} | {v} |")
-        for user, text, v in fmt_v2(n, r):
-            L.append(f"| {n} | {NAMES[n]} | **v2** | {user} | {text} | {TARGETS[n]} | {v} |")
+        for var, user, text, v in fmt_v2(n, r):
+            L.append(f"| {n} | {NAMES[n]} | **v2 {var}** | {user} | {text} | {TARGETS[n]} | {v} |")
     return "\n".join(L) + "\n"
 
 
@@ -578,7 +594,9 @@ def summary_v2(res: dict) -> dict:
     out = {}
     for n in ("4", "7", "8", "9", "10"):
         r = res["results"].get(n) or {}
-        for ver, per in (("v1", r.get("annotators") or {}), ("v2", r.get("v2") or {})):
+        blocks = [("v1", r.get("annotators") or {}), ("v2", r.get("v2") or {}),
+                  *((f"v2 {k}", per) for k, per in (r.get("v2_variants") or {}).items())]
+        for ver, per in blocks:
             for user, x in per.items():
                 out[f"{n} {ver} {user}"] = {k: x[k] for k in keep if k in x}
     return out

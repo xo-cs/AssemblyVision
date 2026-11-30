@@ -14,7 +14,15 @@ min_hold_s = 0.6             # tuned: shortest holding that counts
 still_torso = 0.20           # tuned: after a release the object moves less than this many torso lengths ...
 still_s = 1.0                # ... over this time (placement)
 verify_vlm = true            # tuned: the VLM looks at about 1 s around each candidate event and drops a "no"
+owl_move_torso_s = 0.3       # OWLv2 only on samples where a wrist moves this fast (torso lengths/s, the v1 hand_active) ...
+owl_move_window_s = 0.4      # ... within this time of the sample (rule amendment 1)
 vlm_fps = 1.0                # gaze and both hands answers per second
-vlm_px = 448                 # long side of each image sent to the VLM
+vlm_px = 448                 # long side of each image sent to the VLM (the worker crop)
+vlm_full_px = 448            # long side of the full frame image (variant (f): 256)
 vlm_slots = 4
 vlm_port = 8096
+
+# dev score 2 variants (rule amendment 1); computed only with tools/measures_v2 --variants
+owl_threshold_lower = 0.15   # variant (c): the OWLv2 threshold one step lower
+check_ba_s = 0.6             # variant (b): the before and after hand crops (the 5 fps samples nearest 0.5 s)
+full_px_small = 256          # variant (f): the full frame image size
