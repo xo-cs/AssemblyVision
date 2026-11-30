@@ -1,0 +1,8 @@
+# Tool and part vocabulary of the measurements v2 (#7 tool pickup, #8 object placement; analysis/measures_v2.py).
+# The customer can edit these lists: the open vocabulary detector (OWLv2) looks for exactly these names.
+# A pickup is counted for a tool only; a placement for any listed object.
+
+tools = ["wrench", "torque wrench", "impact wrench", "spanner", "socket wrench", "hammer", "mallet", "screwdriver",
+         "pliers", "crowbar", "gauge", "caliper", "micrometer", "brush", "air blow gun", "grease gun"]
+
+parts = ["bolt", "nut", "cover", "bearing", "bracket", "plate", "spring", "brake shoe", "gear"]

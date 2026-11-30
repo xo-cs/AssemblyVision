@@ -147,6 +147,12 @@ class NotWritable(PermissionError):
     """The run folder (or its export folder) cannot be written by this account."""
 
 
+def _measures_v2(root: Path) -> dict | None:
+    """The stored measurements v2 of the run (tools/measures_v2.py), or None."""
+    from ..analysis.measures_v2 import load
+    return load(root)
+
+
 def check_writable(root: Path) -> None:
     """NotWritable with the owner and the fix, before anything is written. Run folders made by another
     account's app (the qisens1 copy writing into this data area) belong to that account; a default ACL
@@ -203,6 +209,7 @@ def build(root: Path, steps_csv: Path | None = None, metrics_csv: Path | None = 
             "effective_engine": source_label(next((s["source"] for s in phases), None)) or None,
             "steps": steps, "phases_found": len(phases), "phases_expected": len(vocab),
             "metrics": read_metrics(metrics_csv or root / "metrics.csv") + added, "extra": extra, "eval": ev,
+            "measures_v2": _measures_v2(root),
             "notices": manifest.get("notices", []), "provenance": provenance(manifest)}
 
 
@@ -306,6 +313,9 @@ def _write_pdf(path: Path, rep: dict) -> None:
         if rep.get("extra"):
             from . import extras as X
             X.add_pages(pdf, rep, text_page)
+        if rep.get("measures_v2"):
+            from ..analysis.measures_v2 import report_lines
+            text_page(pdf, "Measurements v2", [x[:98] for x in report_lines(rep["measures_v2"], rep["steps"])])
         nlines = [f"[{n.get('stage', '')}] {n.get('code', '')} {n.get('text', '')}"
                   + (f" ({n['detail']})" if n.get("detail") else "") for n in rep["notices"]] or ["none"]
         pv = rep["provenance"]

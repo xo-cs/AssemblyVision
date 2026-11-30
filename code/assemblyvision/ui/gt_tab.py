@@ -58,8 +58,8 @@ def build_gt_tab(app, gr):
                           "the browser cache after a QiSens session."))
     with gr.Column(elem_classes=["av-card"]):
         with gr.Row():
-            task = gr.Dropdown([(t["title"], k) for k, t in L.GT_TASKS.items() if k != "wrists"],    # wrists: COCO since 2026-11-28
-                               value="frames", label="Task", scale=2)
+            # the choices follow the account on page load (L.label_tasks: the held out v2 tasks only after their tag)
+            task = gr.Dropdown([(t["title"], k) for k, t in L.label_tasks(None).items()], value="frames", label="Task", scale=2)
             run = gr.Dropdown([], label="Run", scale=2)
             open_b = gr.Button("Open", variant="primary", elem_classes=["av-fit"], scale=0)
         head = gr.HTML(f"<p class='av-hint'>{FLAGSHIP_HINT}</p>")
@@ -92,8 +92,8 @@ def build_gt_tab(app, gr):
     hide = lambda: gr.update(visible=False)
 
     def render(st, user, cl=None, msg=""):
-        kind, i = st["task"], st["i"]
-        path = L.gt_path(st["area"], st["run"], kind, user)
+        kind, i = L.kind_of(st["task"]), st["i"]
+        path = L.gt_path(st["area"], st["run"], st["task"], user)
         done = L.read(path)
         if kind == "events":
             w = st["items"][0]
@@ -135,10 +135,13 @@ def build_gt_tab(app, gr):
             user = _team(_user(request))
             if not run_id:
                 return closed("Choose a run.")
+            if task_key not in L.label_tasks(user):
+                return closed("This task is not open for this account.")
             paths = app.store.paths(run_id)
             items, fps, src = L.gt_items(task_key, run_id, paths.root)
             if not items:
-                return closed("This run has no frames with a tracked worker.")
+                return closed("This run has no frames with a tracked worker" + (" or no 2 minute clip outside the dev clip."
+                                                                                 if task_key == "events_v2" else "."))
             m = app.store.get_run(run_id)
             from ..config import Config
             from ..tools.run_pose import stored_config
@@ -150,7 +153,7 @@ def build_gt_tab(app, gr):
             return closed(str(e))
 
     def move(st, d, request):
-        if st is None or st["task"] == "events":
+        if st is None or L.kind_of(st["task"]) == "events":
             return [gr.skip()] * len(outs)
         return render({**st, "i": max(0, min(len(st["items"]) - 1, st["i"] + d))}, _user(request))
 
@@ -167,7 +170,7 @@ def build_gt_tab(app, gr):
             user = _team(_user(request))
             path = L.gt_path(st["area"], st["run"], st["task"], user)
             it = st["items"][st["i"]]
-            if st["task"] == "frames":
+            if L.kind_of(st["task"]) == "frames":
                 if not (b and c):
                     return render(st, user, msg="<span class='av-note'>Answer both questions first.</span>")
                 L.save_frame(path, it, None, b, c, user)
@@ -207,11 +210,11 @@ def build_gt_tab(app, gr):
 
     def mark(kind):
         def f(st, t, request):
-            if st is None or st["task"] != "events":
+            if st is None or L.kind_of(st["task"]) != "events":
                 return [gr.skip()] * len(outs)
             try:
                 user = _team(_user(request))
-                L.add_event(L.gt_path(st["area"], st["run"], "events", user), float(t), kind, st["items"][0], user)
+                L.add_event(L.gt_path(st["area"], st["run"], st["task"], user), float(t), kind, st["items"][0], user)
             except (ValueError, TypeError) as e:
                 return render(st, _user(request), msg=f"<span class='av-note'>{v.esc(str(e))}</span>")
             return render(st, user)
@@ -219,10 +222,10 @@ def build_gt_tab(app, gr):
         return f
 
     def on_undo(st, request):
-        if st is None or st["task"] != "events":
+        if st is None or L.kind_of(st["task"]) != "events":
             return [gr.skip()] * len(outs)
         user = _team(_user(request))
-        L.remove_last_event(L.gt_path(st["area"], st["run"], "events", user))
+        L.remove_last_event(L.gt_path(st["area"], st["run"], st["task"], user))
         return render(st, user)
 
     for f in (on_open, on_prev, on_next, on_save, on_clear, on_undo):
@@ -240,7 +243,13 @@ def build_gt_tab(app, gr):
     for b, k in zip(ev_btns, L.EVENT_KINDS):
         b.click(lambda t: t, t_box, t_box, js=js, show_progress="hidden").then(mark(k), [state, t_box], outs, show_progress="hidden")
     undo.click(on_undo, state, outs, show_progress="hidden")
-    return run
+    return run, task
+
+
+def task_choices(user: str | None):
+    """The Labels page's task list for this account (on page load)."""
+    import gradio as gr
+    return gr.update(choices=[(t["title"], k) for k, t in L.label_tasks(user).items()], value="frames")
 
 
 def build_ratings_tab(app, gr):

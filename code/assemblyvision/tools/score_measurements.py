@@ -1,7 +1,13 @@
 """Score the 10 measurements of a run against the hand labels (Week 12, docs_team/validation_measurements.md). CPU.
 
     source ~/AssemblyVision/av.sh && cd ~/AssemblyVision/code
-    python -m assemblyvision.tools.score_measurements --run RUN_DIR --gt GT_CSV
+    python -m assemblyvision.tools.score_measurements --run RUN_DIR --gt GT_CSV [--set dev|holdout]
+
+--set (measurements v2, experiments/w13-measurements-v2/rule.md): dev = the first labels (Frames, Events 421 to 541 s on
+the flagship), at most DEV_LIMIT scored runs with v2 results per run, each logged (summary numbers only) in
+experiments/w13-measurements-v2/dev_scores.jsonl; holdout = Frames v2 and Events v2, only after the tag
+measurements-v2-freeze and only for a measures_v2.json made with the tagged settings. #7 to #10 are shown for v1 and v2
+side by side on the same labels; #4 is scored on the clip of the set.
 
 The labels are the Labels page files <data area>/validation/labels/<run>/<task>/<user>.csv (each annotator scored
 alone). For every labelled item the system's own answer is computed from the run's stored keypoints with the same
@@ -247,13 +253,19 @@ def kappa_of(a: dict, b: dict, skip: str) -> dict | None:
     return {"items": len(common), "kappa": round(k, 3), "agreement": round(po, 3)}
 
 
-def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float) -> dict:
+SETS = {"dev": ("frames", "events"), "holdout": ("frames_v2", "events_v2")}
+
+
+def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float, label_set: str = "dev",
+                 v2: dict | None = None) -> dict:
+    """The round 2 measurements on the label set's tasks; with v2 (measures_v2.json) also the v2 answers of #7 to #10."""
     from ..analysis.siglip import subject_boxes
     from ..output import extras as X
     m = cfg["motion"]
+    frames_task, events_task = SETS[label_set]
     base = area / "validation" / "labels" / root.name
     out: dict = {}
-    frames = {f.stem: VL.read(f) for f in sorted((base / "frames").glob("*.csv"))}
+    frames = {f.stem: VL.read(f) for f in sorted((base / frames_task).glob("*.csv"))}
     if frames:
         q = {3: ("trunk", lambda r: system_trunk(F, int(r["frame"]), m), "cannot see"),
              9: ("hands", lambda r: system_hands2(F, int(r["frame"]), fps, m), "cannot see"),
@@ -266,7 +278,16 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
                 else:
                     res = agreement([(r[col] if r[col] != skip else CANNOT, sysf(r)) for r in rows])
                 per[user] = res
-            out[n] = {"annotators": per, "task": "frames"}       # one annotator (khurshid) since 2026-11-28
+            out[n] = {"annotators": per, "task": frames_task}    # one annotator (khurshid) since 2026-11-28
+        if v2 is not None:
+            ans = {int(r["frame"]): r for r in v2["frames"]}
+            for n, col, key in ((9, "hands", "both_hands"), (10, "gaze", "gaze")):
+                per = {}
+                for user, rows in frames.items():
+                    pick = lambda r: (ans.get(int(r["frame"])) or {}).get(key)
+                    per[user] = agreement([(r[col] if r[col] != "cannot see" else CANNOT,
+                                            None if pick(r) in (None, "cannot see") else pick(r)) for r in rows])
+                out.setdefault(n, {"annotators": {}, "task": frames_task})["v2"] = per
     wrists = {f.stem: VL.read(f) for f in sorted((base / "wrists").glob("*.csv"))}
     if wrists:
         boxes = subject_boxes(m_all, root)
@@ -282,9 +303,9 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
                     hit += sp is not None and float(np.hypot(sp[0] - float(r[f"{side}_x"]), sp[1] - float(r[f"{side}_y"]))) <= thr
             per[user] = {"labels": len(rows), "wrists": tot, "pck": round(hit / tot, 3) if tot else None}
         out[6] = {"annotators": per, "task": "wrists"}
-    events = {f.stem: VL.read(f) for f in sorted((base / "events").glob("*.csv"))}
+    events = {f.stem: VL.read(f) for f in sorted((base / events_task).glob("*.csv"))}
     if events:
-        win = L2.gt_items("events", root.name, root)[0][0]
+        win = L2.gt_items(events_task, root.name, root)[0][0]
         det = X.load_objects(root)
         sys_ev = None if det is None else X.hand_event_list(F.subjects, det, fps, m["hand_active"])
         for n, kind, sk in ((7, "tool pickup", "pickup"), (8, "object placement", "placement")):
@@ -296,7 +317,12 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
                     continue
                 st = [e["t_s"] for e in sys_ev if e["kind"] == sk and win["time_s"] <= e["t_s"] <= win["end_s"]]
                 per[user] = {"labels": len(marks), **match_events(marks, st)}
-            out[n] = {"annotators": per, "task": "events"}
+            out[n] = {"annotators": per, "task": events_task}
+            if v2 is not None:
+                st2 = [e["t_s"] for e in v2["events"] if e["kind"] == sk and win["time_s"] <= e["t_s"] <= win["end_s"]]
+                out[n]["v2"] = {u: {"labels": sum(r["kind"] == kind for r in rows),
+                                    **match_events([float(r["time_s"]) for r in rows if r["kind"] == kind], st2)}
+                                for u, rows in events.items()}
         per = {}
         for user, rows in events.items():
             starts = [float(r["time_s"]) for r in rows if r["kind"] == "cycle start"]
@@ -314,7 +340,7 @@ def score_round2(root: Path, area: Path, F: Frames, m_all: dict, cfg, fps: float
             res["f1"] = round(2 * tp / (2 * tp + fp + fn), 3) if 2 * tp + fp + fn else None
             res["cycle_starts"] = len(starts)
             per[user] = res
-        out[4] = {"annotators": per, "task": "events"}
+        out[4] = {"annotators": per, "task": events_task, "clip": [win["time_s"], win["end_s"]]}
     ratings = {f.stem: VL.read(f) for f in sorted((base / "ratings").glob("*.csv"))}
     if ratings:
         out[5] = {"annotators": {u: {"labels": len(r), "useful": round(sum(x["rating"] == "useful" for x in r) / len(r), 3) if r else None,
@@ -387,7 +413,7 @@ def coco_scores() -> dict:
                 "persons": c["persons"]}}
 
 
-def score(root: Path, gt_path: Path | None) -> dict:
+def score(root: Path, gt_path: Path | None, label_set: str = "dev", v2: dict | None = None) -> dict:
     from ..evaluation import metrics as M
     from ..evaluation.steps_io import read_steps_csv
     from ..output import extras as X
@@ -408,12 +434,12 @@ def score(root: Path, gt_path: Path | None) -> dict:
         within = sum(1 for k, v in g.items() if k in p and abs(p[k] - v) <= 0.10 * v)
         out[1] = {"labels": "two annotators (final labels)", "boundary_mae_s": mae, "phases": len(g), "phases_within_10_pct": within,
                   "duration_error_pct": {k: round(100 * (p.get(k, 0) - v) / v, 1) for k, v in g.items()}}
-    out.update(score_round2(root, area, F, m_all, cfg, fps))
+    out.update(score_round2(root, area, F, m_all, cfg, fps, label_set, v2))
     out.pop(3, None)                                   # #3 and #6 are validated on COCO (2026-11-28), not on QiSens labels
     out.pop(6, None)
     out.update(coco_scores())
     events = None
-    for n, task in TASK_OF.items():
+    for n, task in TASK_OF.items() if label_set == "dev" else ():
         if n in out:                                   # the round 2 labels of this measurement are used
             continue
         files = sorted((area / "validation" / "labels" / root.name / task).glob("*.csv"))
@@ -455,7 +481,22 @@ def score(root: Path, gt_path: Path | None) -> dict:
             per_user[f.stem] = res
         out[n] = {"annotators": per_user}
     return {"created_utc": utc_now(), "freeze": freeze.record(), "run": root.name, "targets_frozen": "2026-11-26",
+            "set": label_set, "v2": None if v2 is None else {"created_utc": v2["created_utc"], "settings": v2["settings"]},
             "results": {str(k): v for k, v in out.items()}}
+
+
+def fmt_v2(n: int, r: dict | None) -> list[tuple[str, str, str]]:
+    """(annotator, v2 result text, verdict) of #7 to #10; [] for the others or without v2 answers."""
+    if n not in (7, 8, 9, 10) or not r or "v2" not in r:
+        return []
+    rows = []
+    for user, x in r["v2"].items():
+        if n in (7, 8):
+            t = f"{x['marks']} marks, {x['events']} system events, {x['matched']} matched: recall {x['recall']}, precision {x['precision']}"
+        else:
+            t = f"{x['labels']} labels, {x['told']} not 'cannot see', {x['scored']} with a system answer: agreement {x['agreement']}"
+        rows.append((user, t, verdict(n, x)))
+    return rows
 
 
 def fmt(n: int, r: dict | None) -> list[tuple[str, str, str]]:
@@ -505,28 +546,94 @@ def fmt(n: int, r: dict | None) -> list[tuple[str, str, str]]:
 
 def markdown(res: dict) -> str:
     f = res["freeze"]
-    L = [f"# Measurement scores of {res['run']}", "", f"Freeze: {f['tag']} ({f['tag_commit'][:7]}), ran on {f['ran_on'][:7]}, "
+    st = res.get("set", "dev")
+    L = [f"# Measurement scores of {res['run']} ({st} labels)", "", f"Freeze: {f['tag']} ({f['tag_commit'][:7]}), ran on {f['ran_on'][:7]}, "
          f"method unchanged: {f['method_unchanged']}. Targets frozen on {res['targets_frozen']}. Hand labels: one annotator. "
-         "#3 and #6 are validated on COCO 2017 val, which is not factory footage.", "",
-         "| # | measurement | annotator | result | target | verdict |", "| --- | --- | --- | --- | --- | --- |"]
+         "#3 and #6 are validated on COCO 2017 val, which is not factory footage.",
+         "Dev labels were seen during the development of v2; only the held out labels give the reported v2 result." if st == "dev" else
+         "Held out labels, made after the tag measurements-v2-freeze: the reported v2 result.", "",
+         "| # | measurement | version | annotator | result | target | verdict |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for n in range(1, 11):
-        for user, text, v in fmt(n, res["results"].get(str(n))):
-            L.append(f"| {n} | {NAMES[n]} | {user} | {text} | {TARGETS[n]} | {v} |")
+        r = res["results"].get(str(n))
+        for user, text, v in fmt(n, r):
+            L.append(f"| {n} | {NAMES[n]} | v1 | {user} | {text} | {TARGETS[n]} | {v} |")
+        for user, text, v in fmt_v2(n, r):
+            L.append(f"| {n} | {NAMES[n]} | **v2** | {user} | {text} | {TARGETS[n]} | {v} |")
     return "\n".join(L) + "\n"
+
+
+DEV_LOG = Path(__file__).resolve().parents[3] / "experiments" / "w13-measurements-v2" / "dev_scores.jsonl"
+DEV_LIMIT = 3
+
+
+def dev_runs(run_id: str) -> int:
+    if not DEV_LOG.is_file():
+        return 0
+    return sum(json.loads(x).get("run") == run_id for x in DEV_LOG.read_text().splitlines() if x.strip())
+
+
+def summary_v2(res: dict) -> dict:
+    """Summary numbers of #4 and #7 to #10 (v1 and v2), as logged for a dev score: no frame, time or label value."""
+    keep = ("labels", "told", "scored", "agreement", "marks", "events", "matched", "recall", "precision", "f1")
+    out = {}
+    for n in ("4", "7", "8", "9", "10"):
+        r = res["results"].get(n) or {}
+        for ver, per in (("v1", r.get("annotators") or {}), ("v2", r.get("v2") or {})):
+            for user, x in per.items():
+                out[f"{n} {ver} {user}"] = {k: x[k] for k in keep if k in x}
+    return out
+
+
+def held_out_settings_ok(v2: dict) -> str | None:
+    """None when measures_v2.json was made with the settings and vocabulary of the tag; else why not."""
+    import subprocess
+    import tomllib
+    from ..validation_labels import V2_TAG, held_out_open
+    if not held_out_open():
+        return f"the tag {V2_TAG} does not exist yet: no held out scoring before the v2 settings are frozen"
+    root = Path(__file__).resolve().parents[3]
+    show = lambda f: subprocess.run(["git", "-C", str(root), "show", f"{V2_TAG}:code/configs/{f}"], capture_output=True,
+                                    text=True, check=True).stdout
+    if tomllib.loads(show("measures_v2.toml"))["measures_v2"] != v2["settings"]:
+        return "measures_v2.json was not made with the settings of the tag (rerun tools/measures_v2 --force)"
+    voc = tomllib.loads(show("tool_vocab.toml"))
+    if {"tools": voc["tools"], "parts": voc["parts"]} != v2["vocabulary"]:
+        return "measures_v2.json was not made with the tool vocabulary of the tag"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m assemblyvision.tools.score_measurements")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--gt", type=Path)
+    p.add_argument("--set", dest="label_set", choices=tuple(SETS), default="dev")
     a = p.parse_args(argv)
     _, root = run_source(a.run, Config.load()["paths"])
-    res = score(root, a.gt)
+    v2_path = root / "measures_v2.json"
+    v2 = json.loads(v2_path.read_text()) if v2_path.is_file() else None
+    if a.label_set == "holdout":
+        why = "this run has no measures_v2.json" if v2 is None else held_out_settings_ok(v2)
+        if why:
+            print(f"score_measurements: {why}")
+            return 2
+    elif v2 is not None and dev_runs(root.name) >= DEV_LIMIT:
+        print(f"score_measurements: the {DEV_LIMIT} dev scores of v2 for {root.name} are used up (rule.md); "
+              "freeze the settings and score the held out labels")
+        return 2
+    res = score(root, a.gt, a.label_set, v2)
     out = root.parent.parent / "validation"
     out.mkdir(exist_ok=True)
-    (out / "measurements_score.json").write_text(json.dumps(res, indent=1))
+    name = "measurements_score" if a.label_set == "dev" else "measurements_score_holdout"
+    (out / f"{name}.json").write_text(json.dumps(res, indent=1))
     md = markdown(res)
-    (out / "measurements_score.md").write_text(md)
+    (out / f"{name}.md").write_text(md)
+    if a.label_set == "dev" and v2 is not None and summary_v2(res):        # counted only when labels were scored
+        k = dev_runs(root.name) + 1
+        DEV_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(DEV_LOG, "a") as f:
+            f.write(json.dumps({"utc": utc_now(), "run": root.name, "dev_score": k, "of": DEV_LIMIT,
+                                "settings": v2["settings"], "summary": summary_v2(res)}) + "\n")
+        md += f"\nDev score {k} of {DEV_LIMIT} for this run, logged in experiments/w13-measurements-v2/dev_scores.jsonl.\n"
     print(md)
     return 0
 

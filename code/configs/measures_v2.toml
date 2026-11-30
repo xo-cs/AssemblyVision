@@ -1,0 +1,20 @@
+# Settings of the measurements v2 (experiments/w13-measurements-v2/rule.md). The values marked "tuned" may change during
+# development on the dev set only; the tag measurements-v2-freeze fixes them before the held out labels exist.
+[measures_v2]
+gpu = 1                      # OWLv2 and the VLM (llama-server) run here
+owl_model = "owlv2/owlv2-base-patch16-ensemble"
+owl_fps = 5.0                # detector samples per second
+owl_threshold = 0.20         # tuned: detector score threshold
+owl_batch = 8
+crop_margin_torso = 1.0      # the hands crop: the box of both wrists grown by this many torso lengths
+hold_dist_torso = 0.30       # tuned: a wrist holds an object when it lies within its box grown by this many torso lengths
+hold_on_s = 0.4              # tuned: held this long before a holding starts (hysteresis)
+release_s = 0.4              # tuned: not held this long before it ends
+min_hold_s = 0.6             # tuned: shortest holding that counts
+still_torso = 0.20           # tuned: after a release the object moves less than this many torso lengths ...
+still_s = 1.0                # ... over this time (placement)
+verify_vlm = true            # tuned: the VLM looks at about 1 s around each candidate event and drops a "no"
+vlm_fps = 1.0                # gaze and both hands answers per second
+vlm_px = 448                 # long side of each image sent to the VLM
+vlm_slots = 4
+vlm_port = 8096

@@ -34,6 +34,7 @@ Look: views.py builds the HTML parts, style.css holds all styling.
 from __future__ import annotations
 
 import argparse
+import html
 import ipaddress
 import json
 import os
@@ -180,7 +181,8 @@ class GradioApp:
         self.cfg = cfg
         self.repo_root = repo_root
         self.store = RunStore(sources, cfg, repo_root)
-        self.runs = RunManager(self.store, cfg, worker_cmd)
+        # the worker: the frozen pipeline plus the measures_v2 stage once tracking is done (tools/run_full.py)
+        self.runs = RunManager(self.store, cfg, worker_cmd or [sys.executable, "-m", "assemblyvision.tools.run_full"])
         self.sources = self.store.sources
         self.port = port
         self._durations: dict[tuple[str, float], float | None] = {}
@@ -275,8 +277,10 @@ class GradioApp:
                 out.append(0)
         return tuple(out)
 
-    VIEW_FILES = {"results": ("manifest.json", "steps.csv", "metrics.csv", "eval.json", "export", "overlay", "body3d"),
-                  "floor": ("body3d",), "extras": ("manifest.json", "steps.csv", "metrics.csv", "objects.npz", "body3d")}
+    VIEW_FILES = {"results": ("manifest.json", "steps.csv", "metrics.csv", "eval.json", "export", "overlay", "body3d",
+                              "measures_v2.json", "measures_v2.running"),
+                  "floor": ("body3d",), "extras": ("manifest.json", "steps.csv", "metrics.csv", "objects.npz", "body3d", "measures_v2.json",
+                             "measures_v2.running")}
 
     def memo(self, what: str, run_id: str, make):
         """make() once per run and the signature of the files this view reads (VIEW_FILES, else all of RUN_FILES), so
@@ -825,7 +829,40 @@ class GradioApp:
         s_rows = [[v.esc(s["phase"]), v.esc(s["rule"]), v.esc(s["suggestion"]), v.esc(f"{s['metric']} = {s['value']} {s['unit']} ({s['threshold']})"),
                    v.esc(", ".join(f"{a:.0f} to {b:.0f} s" for a, b in s["time_ranges"]))] for s in e["suggestions"]]
         out += v.table(["Phase", "Rule", "Suggestion", "Evidence", "Time ranges"], s_rows, raw={0, 1, 2, 3, 4}, empty="No rule was triggered.")
-        return out + "".join(v.note(n) for n in e["notes"])
+        return out + "".join(v.note(n) for n in e["notes"]) + self.measures_v2_html(run_id)
+
+    def measures_v2_html(self, run_id: str) -> str:
+        """Tool events (with a play button each) and the gaze and both hands shares per phase of the measurements v2."""
+        from ..analysis import measures_v2 as M2
+        paths = self.store.paths(run_id)
+        head = v.section_title("Measurements v2", "Tool pickup, object placement, two hand cooperation and gaze with the open "
+                               "vocabulary detector and the VLM. Validated only on held out labels (see the validation report).")
+        rec = M2.load(paths.root)
+        if rec is None:
+            return head + v.note("The v2 measurements are being computed." if M2.running(paths.root) else
+                                 "This run has no v2 measurements (tools/measures_v2.py).")
+        from ..output.report import read_steps
+        steps = [{"label": s["label"], "start_s": float(s["start_s"]), "end_s": float(s["end_s"])}
+                 for s in read_steps(paths.root / "steps.csv")] if (paths.root / "steps.csv").is_file() else []
+        pct = lambda x: "-" if x is None else f"{100 * x:.0f} %"
+        ph = [[v.esc(p["phase"]), pct(p["gaze_work_share"]), p["gaze_answers"], pct(p["both_hands_share"]), p["hands_answers"],
+               p["pickups"], p["placements"]] for p in M2.per_phase(rec, steps)]
+        out = head + v.section_title("v2: gaze and two hands per phase", "Share of the answers per second: gaze towards the "
+                                     "hands or the work, and both hands doing the task.") \
+            + v.table(["Phase", "Gaze to work", "Answers", "Both hands", "Answers", "Pickups", "Placements"], ph,
+                      num={1, 2, 3, 4, 5, 6}, raw={0}, empty="No phase.")
+        video = self._file_url(paths.cfr) if paths.cfr.is_file() else None
+        rows = [[v.clock(e["t_s"]), v.esc(e["object"]), v.esc(e["kind"]), v.esc(e["hand"]),
+                 (f"<button class='av-range-btn' data-seek='{max(0.0, e['t_s'] - 1.0):.2f}'>Play</button>" if video else "-")]
+                for e in rec["events"]]
+        player = ("<video controls preload='metadata' controlslist='nodownload noplaybackrate' disablepictureinpicture "
+                  f"oncontextmenu='return false' style='width:100%;max-height:360px;background:#000' "
+                  f"src='{html.escape(video, quote=True)}'></video>") if video and rows else ""
+        out += v.section_title("v2: tool events", f"{len(rec['events'])} events ({rec['candidates']} candidates, "
+                               f"{rec['dropped_by_vlm']} dropped by the VLM check). Play starts 1 s before the event.")
+        out += f"<div class='av-rate'>{player}" + v.table(["Time", "Tool or object", "Event", "Hand", ""], rows, raw={1, 2, 3, 4},
+                                                          empty="No tool event found.") + "</div>"
+        return out
 
     def eval_text(self, run_id: str) -> str:
         ev = self.store.get_eval(run_id)
@@ -1262,7 +1299,7 @@ class GradioApp:
 
                         # --- Labels (team) and Ratings (mentor): measurement ground truth ---
                         with gr.Tab("Labels", id="labels"), gr.Column(elem_classes=["av-page"]):
-                            gt_run = build_gt_tab(self, gr)
+                            gt_run, gt_task = build_gt_tab(self, gr)
                         with gr.Tab("Ratings", id="ratings"), gr.Column(elem_classes=["av-page"]):
                             rate_run = build_ratings_tab(self, gr)
             server_timer = gr.Timer(5.0)
@@ -1320,8 +1357,9 @@ class GradioApp:
                         nav[1 + i] = gr.Button(elem_classes=["av-nav"] + (["av-active"] if k == page else []),
                                                visible=(k == "ratings") == mentor)
                 runs = gr.update(choices=self.run_choices())
+                from .gt_tab import task_choices
                 return [gr.update(choices=self.run_choices(run_id), value=run_id), active, *job_values(active),
-                        self.runs_html(run_id), runs, runs, *nav]
+                        self.runs_html(run_id), runs, task_choices(_user(request)), runs, *nav]
             on_load.__annotations__["request"] = gr.Request     # a real type, so Gradio passes the request
 
             def on_poll(job_id, shown):
@@ -1364,7 +1402,7 @@ class GradioApp:
                     return [gr.skip()] * (1 + len(nav_out))
                 return on_open(run_id)
 
-            demo.load(on_load, None, [run_dd, job, *job_out, runs_html, gt_run, rate_run, *nav_out])
+            demo.load(on_load, None, [run_dd, job, *job_out, runs_html, gt_run, gt_task, rate_run, *nav_out])
             demo.load(live_load, None, live_out)
             for key, btn in zip(keys, navs):
                 if key == "runs":

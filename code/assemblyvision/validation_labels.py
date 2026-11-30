@@ -300,6 +300,8 @@ def event_window(root: Path, manifest: dict, spans: list, fps: float) -> dict:
 
 def gt_items(task: str, run_id: str, root: Path) -> tuple[list[dict], float, str]:
     """(items, fps, phase source) of a round 2 task."""
+    if task in V2_TASKS:
+        return v2_items(task, run_id, root)
     m = json.loads((Path(root) / "manifest.json").read_text())
     fps = float(m["ingest"]["cfr"]["fps"])
     spans, src = phase_spans(root, m)
@@ -310,7 +312,7 @@ def gt_items(task: str, run_id: str, root: Path) -> tuple[list[dict], float, str
 
 
 def gt_path(area: Path, run_id: str, task: str, user: str) -> Path:
-    if task not in GT_TASKS and task != "ratings":
+    if task not in GT_TASKS and task not in V2_TASKS and task != "ratings":
         raise ValueError(f"unknown task {task!r}")
     return Path(area) / "validation" / "labels" / run_id / task / f"{check_user(user)}.csv"
 
@@ -396,3 +398,134 @@ def save_rating(path: Path, i: int, s: dict, rating: str, comment: str, user: st
         raise ValueError("choose a rating")
     _replace(path, "item", i, {"item": i, "rule": s["rule"], "phase": s["phase"], "cycle": s["cycle"], "rating": rating,
                                "comment": (comment or "").strip()[:500], "user": user, "utc": utc_now()}, RATING_FIELDS)
+
+
+# --- held out tasks of the measurements v2 (experiments/w13-measurements-v2/rule.md) --------------------------------------
+# They exist only after the git tag measurements-v2-freeze (the v2 settings are fixed before these labels are made), and
+# only for HELD_OUT_USERS. Their kind (frames or events) decides how the Labels page shows them.
+V2_TAG = "measurements-v2-freeze"
+V2_SEED = 20261130
+HELD_OUT_USERS = ("khurshid",)
+V2_TASKS = {
+    "frames_v2": {"title": "Frames v2 (held out): both hands working, gaze (30 frames)", "n": 30, "kind": "frames"},
+    "events_v2": {"title": "Events v2 (held out): cycle starts, tool pickups, object placements (2 minute clip)",
+                  "span_s": 120.0, "kind": "events"},
+}
+DEV_EVENTS_S = (421.0, 541.0)          # the dev events clip of the flagship; the v2 clip must not overlap it
+WINDOW_STEP_S = 10.0
+
+
+def held_out_open() -> bool:
+    """True once the tag measurements-v2-freeze exists in this repository."""
+    import subprocess
+    from .storage.files import REPO_ROOT
+    r = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "-q", "--verify", f"refs/tags/{V2_TAG}"],
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def kind_of(task: str) -> str:
+    return V2_TASKS[task]["kind"] if task in V2_TASKS else task
+
+
+def label_tasks(user: str | None) -> dict:
+    """The round 2 tasks the Labels page offers this user: the dev tasks, plus the held out ones after the tag."""
+    out = {k: t for k, t in GT_TASKS.items() if k != "wrists"}      # wrists: COCO since 2026-11-28
+    if (user or "") in HELD_OUT_USERS and held_out_open():
+        out.update(V2_TASKS)
+    return out
+
+
+def frames_v2(run_id: str, frames: np.ndarray, fps: float, spans: list, old: set[int]) -> list[dict]:
+    """30 new frames with a tracked worker, 6 per phase (seed V2_SEED), none of the earlier 100 frame draw (old)."""
+    key = hashlib.sha256(f"{V2_SEED}:{run_id}:frames_v2".encode()).digest()
+    rng = np.random.default_rng(int.from_bytes(key[:8], "little"))
+    frames = np.array([f for f in np.unique(np.asarray(frames, np.int64)) if int(f) not in old], np.int64)
+    pools = [(nm, frames[(frames >= a * fps) & (frames < b * fps)]) for nm, a, b in spans]
+    pools = [(nm, p) for nm, p in pools if len(p)]
+    if not pools:
+        return []
+    n = V2_TASKS["frames_v2"]["n"]
+    want = {nm: n // len(pools) for nm, _ in pools}
+    for nm, _ in pools[: n - sum(want.values())]:
+        want[nm] += 1
+    picked = sorted((int(f), nm) for nm, p in pools for f in rng.choice(p, min(want[nm], len(p)), replace=False))
+    return [{"item": i, "frame": f, "time_s": round(f / fps, 3), "phase": nm} for i, (f, nm) in enumerate(picked)]
+
+
+def periodic_share(subjects, fps: float, t0: float, t1: float, m: dict) -> float:
+    """Share of the 10 s windows in [t0, t1) whose wrist autocorrelation (motion.acf_period, the repetition metric's lags)
+    peaks at or above motion.rep_acf_min, on the subject that covers the window most; uncovered windows count as not."""
+    from .analysis.cleaning import L_HIP, R_HIP
+    from .analysis.motion import L_WRI, R_WRI, acf_period
+    hits = n = 0
+    t = t0
+    while t + WINDOW_STEP_S <= t1 + 1e-6:
+        n += 1
+        a, b = int(t * fps), int((t + WINDOW_STEP_S) * fps)
+        best = None
+        for s in subjects:
+            fr = np.asarray(s.cs.frame_idx, np.int64)
+            i, j = int(np.searchsorted(fr, a)), int(np.searchsorted(fr, b))
+            if j > i and (best is None or j - i > best[2] - best[1]):
+                best = (s, i, j)
+        if best is not None and best[0].cs.torso and best[2] - best[1] >= 0.8 * (b - a):
+            s, i, j = best
+            xy, val = s.cs.xy[i:j].astype(np.float64), s.cs.valid[i:j]
+            hip, hv = (xy[:, L_HIP] + xy[:, R_HIP]) / 2, val[:, L_HIP] & val[:, R_HIP]
+            sigs = []
+            for w in (L_WRI, R_WRI):
+                q = (xy[:, w] - hip) / s.cs.torso
+                q[~(val[:, w] & hv)] = np.nan
+                sigs.append(q)
+            if max(np.isfinite(q).all(1).mean() for q in sigs) >= m["cov_min"]:
+                r = max((acf_period(q, fps, m["rep_lag_min_s"], m["rep_lag_max_s"]) for q in sigs), key=lambda x: x[1])
+                hits += r[0] is not None and r[1] >= m["rep_acf_min"]
+        t += WINDOW_STEP_S
+    return hits / n if n else 0.0
+
+
+def best_window(dur: float, span: float, share, avoid: tuple[float, float]) -> tuple[float | None, float]:
+    """(start, share) of the span window in WINDOW_STEP_S steps, not overlapping avoid, with the largest share(a, b);
+    the earliest on a tie."""
+    best, score, t = None, -1.0, 0.0
+    while t + span <= dur + 1e-6:
+        if t + span <= avoid[0] or t >= avoid[1]:
+            sh = share(t, t + span)
+            if sh > score + 1e-9:
+                best, score = t, sh
+        t += WINDOW_STEP_S
+    return best, score
+
+
+def events_v2_window(root: Path, manifest: dict, fps: float, avoid: tuple[float, float] = DEV_EVENTS_S) -> dict:
+    """The held out 2 minute clip (rule.md): of all 2 minute windows in 10 s steps that do not overlap the dev clip, the
+    one with the largest share of periodic 10 s windows; a tie goes to the earliest. Label free (keypoints only)."""
+    from .analysis.motion import MotionAnalyzer
+    from .config import Config
+    from .output.corrections import _Ctx
+    from .tools.run_pose import stored_config
+    cfg = Config.load(overrides=stored_config(manifest))
+    subs = MotionAnalyzer(cfg, _Ctx(manifest, Path(root))).load_subjects(manifest, Path(root))
+    span, dur = V2_TASKS["events_v2"]["span_s"], float(manifest["ingest"]["cfr"]["duration_s"])
+    best, score = best_window(dur, span, lambda a, b: periodic_share(subs, fps, a, b, cfg["motion"]), avoid)
+    if best is None:
+        return {}
+    spans, _ = phase_spans(root, manifest)
+    mid = best + span / 2
+    phase = next((nm for nm, a, b in spans if a <= mid < b), "")
+    return {"item": 0, "phase": phase, "time_s": round(best, 2), "end_s": round(best + span, 2), "frame": int(round(best * fps)),
+            "periodic_share": round(score, 3),
+            "rule": "the 2 minute window (10 s steps, not overlapping the dev clip) with the most periodic 10 s windows"}
+
+
+def v2_items(task: str, run_id: str, root: Path) -> tuple[list[dict], float, str]:
+    """(items, fps, phase source) of a held out task."""
+    m = json.loads((Path(root) / "manifest.json").read_text())
+    fps = float(m["ingest"]["cfr"]["fps"])
+    spans, src = phase_spans(root, m)
+    if task == "events_v2":
+        w = events_v2_window(root, m, fps)
+        return ([w] if w else []), fps, src
+    old = {it["frame"] for it in stratified_frames("frames", run_id, subject_frames(m, root), fps, spans, GT_TASKS["frames"]["n"])}
+    return frames_v2(run_id, subject_frames(m, root), fps, spans, old), fps, src
