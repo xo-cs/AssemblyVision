@@ -248,3 +248,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# QiSens dev scores of the measurements v2 stay on the server
+experiments/w13-measurements-v2/dev_scores.jsonl

@@ -47,3 +47,12 @@ Answer changes on the public run (no labels, so no accuracy): with the same sett
 14 of 325 answers; the 256 px full frame keeps 286 of 325 gaze and 275 of 325 both hands answers; the per phase both hands
 shares move by up to 5 points (up to 11 points with one answer every 2 s). The moving wrist filter keeps 45 of the 53
 earlier candidates within 1 s and finds 44 in all (no event survives the check in either case).
+
+## Frozen settings (decision after dev score 2): stage time
+
+| run (video) | stage s | decode s | OWLv2 s (samples) | VLM busy s | per second of video |
+| --- | --- | --- | --- | --- | --- |
+| process_480p30, 326 s, 854x480 | 158.1 | 84.8 | 84.3 (1037) | 152.9 | 0.49 |
+| joined train domain clips, 257 s, 1920x1080 | 140.9 | 97.6 | 95.8 (1104) | 135.4 | 0.55 |
+
+Estimate for the 596 s flagship: about 290 to 330 s, plus about 25 s for its 60 labelled frames (dev and held out).

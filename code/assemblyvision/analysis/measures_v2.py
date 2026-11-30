@@ -220,7 +220,7 @@ def per_phase(rec: dict, steps: list[dict]) -> list[dict]:
         if st["label"] == "other":
             continue
         a, b = float(st["start_s"]), float(st["end_s"])
-        rows = [r for r in rec["frames"] if a <= r["t_s"] < b]
+        rows = [r for r in rec["frames"] if a <= r["t_s"] < b and r.get("grid", True)]   # not the extra labelled frames
         g = [r["gaze"] for r in rows if r["gaze"] not in (None, "cannot see", "facing the camera")]
         h = [r["both_hands"] for r in rows if r["both_hands"] in ("yes", "no")]
         ev = [e for e in rec["events"] if a <= e["t_s"] < b]
@@ -236,7 +236,8 @@ def report_lines(rec: dict, steps: list[dict]) -> list[str]:
     pct = lambda x: "-" if x is None else f"{100 * x:.0f} %"
     L = ["Measurements v2 (#7 tool pickup, #8 object placement, #9 two hand cooperation, #10 gaze), made "
          f"{rec['created_utc']}. Validated on held out labels only after the tag measurements-v2-freeze; see the validation report.",
-         f"Tool events: {len(rec['events'])} ({rec['candidates']} candidates from the open vocabulary detector, "
+         f"Tool events (EXPERIMENTAL, not validated: the detector often names the same tool in every frame): "
+         f"{len(rec['events'])} ({rec['candidates']} candidates from the open vocabulary detector, "
          f"{rec['dropped_by_vlm']} dropped by the VLM check).", "",
          f"{'phase':<30} {'gaze to work':>12} {'both hands':>11} {'pickups':>8} {'placements':>11}"]
     for p in per_phase(rec, steps):

@@ -13,12 +13,13 @@ release_s = 0.4              # tuned: not held this long before it ends
 min_hold_s = 0.6             # tuned: shortest holding that counts
 still_torso = 0.20           # tuned: after a release the object moves less than this many torso lengths ...
 still_s = 1.0                # ... over this time (placement)
-verify_vlm = true            # tuned: the VLM looks at about 1 s around each candidate event and drops a "no"
+verify_vlm = false           # frozen 2026-11-30 (variant a): no VLM check of the candidate events; the tool events are experimental
 owl_move_torso_s = 0.3       # OWLv2 only on samples where a wrist moves this fast (torso lengths/s, the v1 hand_active) ...
 owl_move_window_s = 0.4      # ... within this time of the sample (rule amendment 1)
-vlm_fps = 1.0                # gaze and both hands answers per second
+vlm_fps = 0.5                # gaze and both hands answers per second for the per phase shares (the labelled frames are always asked)
 vlm_px = 448                 # long side of each image sent to the VLM (the worker crop)
 vlm_full_px = 448            # long side of the full frame image (variant (f): 256)
+vlm_head_hands = true        # frozen 2026-11-30 (variant e): a third image, an upscaled crop of the head and both hands
 vlm_slots = 4
 vlm_port = 8096
 

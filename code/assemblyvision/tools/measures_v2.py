@@ -138,7 +138,7 @@ def shares(root: Path, frames: list[dict], events: list[dict], gaze_work: str) -
     for st in read_steps_csv(root / "steps.csv") if (root / "steps.csv").is_file() else []:
         if st.label == "other":
             continue
-        rows = [r for r in frames if st.start_s <= r["t_s"] < st.end_s]
+        rows = [r for r in frames if st.start_s <= r["t_s"] < st.end_s and r.get("grid", True)]
         g = [r["gaze"] for r in rows if r["gaze"] not in (None, "cannot see")]
         h = [r["both_hands"] for r in rows if r["both_hands"] in ("yes", "no")]
         inside = [e for e in events if st.start_s <= e["t_s"] < st.end_s]
@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     vlm_step = max(1, int(round(fps / float(s["vlm_fps"]))))
     n_frames = int(round(float(cfr["duration_s"]) * fps))
     labels = [f for f in label_frames(root) if f in boxes]
-    vlm_want = sorted({f for f in range(0, n_frames, vlm_step) if f in boxes} | set(labels))
+    vlm_want = sorted({f for f in range(0, n_frames, vlm_step) if f in boxes} | set(labels))   # labelled frames always
     owl_want = [f for f in range(0, n_frames, owl_step) if F.at(f) is not None]
     moving = moving_frames(F, fps, n_frames, float(s["owl_move_torso_s"]), float(s["owl_move_window_s"]))
     (root / RUNNING).write_text(utc_now())
@@ -294,15 +294,19 @@ def main(argv: list[str] | None = None) -> int:
                 c = subject_crop(frame, boxes.get(f))
                 if c is not None:
                     crop_b64, full_b64 = M.encode(c, px), M.encode(frame, full_px)
-                    futs[("main", f)] = ex.submit(ask, q_main, [crop_b64, full_b64], M.GAZE_HANDS_SCHEMA)
                     w = F.at(f)
+                    hh = None
+                    if w is not None and (s["vlm_head_hands"] or (a.variants and f in lset)):
+                        sub = F.subjects[w[0]]
+                        b = M.head_hands_box(sub.cs.xy[w[1]].astype(np.float64), sub.cs.valid[w[1]],
+                                             float(sub.cs.torso or 0), W, H)
+                        hh = None if b is None else M.encode_up(frame[b[1]:b[3], b[0]:b[2]], px)
+                    if s["vlm_head_hands"]:                # the frozen gaze and hands call (variant e)
+                        futs[("main", f)] = ex.submit(ask, q_extra, [crop_b64, full_b64] + ([hh] if hh else []),
+                                                      M.GAZE_HANDS_SCHEMA)
+                    else:
+                        futs[("main", f)] = ex.submit(ask, q_main, [crop_b64, full_b64], M.GAZE_HANDS_SCHEMA)
                     if a.variants and f in lset:
-                        hh = None
-                        if w is not None:
-                            sub = F.subjects[w[0]]
-                            b = M.head_hands_box(sub.cs.xy[w[1]].astype(np.float64), sub.cs.valid[w[1]],
-                                                 float(sub.cs.torso or 0), W, H)
-                            hh = None if b is None else M.encode_up(frame[b[1]:b[3], b[0]:b[2]], px)
                         futs[("e", f)] = ex.submit(ask, q_extra, [crop_b64, full_b64] + ([hh] if hh else []),
                                                    M.GAZE_HANDS_SCHEMA)
                         futs[("f", f)] = ex.submit(ask, q_main, [crop_b64, M.encode(frame, int(s["full_px_small"]))],
@@ -378,11 +382,15 @@ def main(argv: list[str] | None = None) -> int:
         (root / RUNNING).unlink(missing_ok=True)
     main_ans = {f: r for (v, f), r in answers.items() if v == "main"}
     frames = answers_with_fallback(vlm_want, main_ans, F, fps, cfg["motion"], M.GAZE_SET[0])
+    grid = {f for f in range(0, n_frames, vlm_step)}
+    for r in frames:                               # the per phase shares use the regular answers only
+        r["grid"] = r["frame"] in grid
     timing.update(owl_s=round(timing["owl_s"], 1), decode_wait_s=round(timing["decode_wait_s"], 1),
                   total_s=round(time.monotonic() - t_all, 1), owl_samples=n_owl, owl_samples_all=len(hand_jpg),
                   vlm_requests=len(futs) + len(check_cache))
     cur = tool_var["current"]
     rec = {"version": VERSION, "created_utc": utc_now(), "run": root.name, "settings": s,
+           "tools_experimental": True,                # frozen 2026-11-30: the tool events are experimental (rule.md)
            "vocabulary": {"tools": tools, "parts": parts}, "candidates": cur["candidates"],
            "dropped_by_vlm": cur["candidates"] - len(cur["events"]), "events": cur["events"],
            "candidate_events": cur["candidate_events"], "frames": frames,

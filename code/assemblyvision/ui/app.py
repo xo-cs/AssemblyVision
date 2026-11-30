@@ -848,7 +848,7 @@ class GradioApp:
         ph = [[v.esc(p["phase"]), pct(p["gaze_work_share"]), p["gaze_answers"], pct(p["both_hands_share"]), p["hands_answers"],
                p["pickups"], p["placements"]] for p in M2.per_phase(rec, steps)]
         out = head + v.section_title("v2: gaze and two hands per phase", "Share of the answers per second: gaze towards the "
-                                     "hands or the work, and both hands doing the task.") \
+                                     "hands or the work, and both hands doing the task (one answer every 2 s).") \
             + v.table(["Phase", "Gaze to work", "Answers", "Both hands", "Answers", "Pickups", "Placements"], ph,
                       num={1, 2, 3, 4, 5, 6}, raw={0}, empty="No phase.")
         video = self._file_url(paths.cfr) if paths.cfr.is_file() else None
@@ -858,8 +858,9 @@ class GradioApp:
         player = ("<video controls preload='metadata' controlslist='nodownload noplaybackrate' disablepictureinpicture "
                   f"oncontextmenu='return false' style='width:100%;max-height:360px;background:#000' "
                   f"src='{html.escape(video, quote=True)}'></video>") if video and rows else ""
-        out += v.section_title("v2: tool events", f"{len(rec['events'])} events ({rec['candidates']} candidates, "
-                               f"{rec['dropped_by_vlm']} dropped by the VLM check). Play starts 1 s before the event.")
+        out += v.section_title("v2: tool events (experimental)", f"Experimental, not validated: the open vocabulary detector "
+                               f"often names the same tool in every frame. {len(rec['events'])} events ({rec['candidates']} "
+                               f"candidates, {rec['dropped_by_vlm']} dropped by the VLM check). Play starts 1 s before the event.")
         out += f"<div class='av-rate'>{player}" + v.table(["Time", "Tool or object", "Event", "Hand", ""], rows, raw={1, 2, 3, 4},
                                                           empty="No tool event found.") + "</div>"
         return out

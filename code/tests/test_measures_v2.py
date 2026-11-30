@@ -75,7 +75,9 @@ class TestVocabularyAndPrompts(unittest.TestCase):
             self.assertIn(k, s)
         self.assertEqual(s["gpu"], 1)
         self.assertEqual(s["owl_fps"], 5.0)
-        self.assertEqual(s["vlm_fps"], 1.0)
+        # frozen on 2026-11-30 (rule.md, decision after dev score 2)
+        self.assertEqual((s["vlm_fps"], s["verify_vlm"], s["vlm_head_hands"], s["owl_threshold"], s["vlm_px"]),
+                         (0.5, False, True, 0.2, 448))
 
 
 class TestStoredResult(unittest.TestCase):

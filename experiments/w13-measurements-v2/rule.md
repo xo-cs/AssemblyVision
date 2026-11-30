@@ -72,3 +72,17 @@ Gaze and both hands were already one VLM call per frame.
 
 After dev score 2 Khurshid picks one tool variant and one gaze variant; the settings are fixed, committed and tagged
 (measurements-v2-freeze) before the held out labels exist.
+
+## Decision after dev score 2 (2026-11-30, Khurshid; dev score 3 stays unused)
+
+Frozen v2 settings (code/configs/measures_v2.toml at the tag measurements-v2-freeze):
+- **Tool events: variant (a)**, no VLM check, OWLv2 threshold 0.20. Why: (a) is the only tool variant with any matched
+  event on the dev clip. The diagnostics show OWLv2 naming "wrench" about 3 times per frame, so the tool events stay
+  **experimental**, marked as such in the app and the PDF report.
+- **Gaze and both hands: variant (e)**, the worker crop and the full frame at 448 px plus an upscaled crop of the head and
+  both hands. Why: gaze agreement on the dev frames 0.708 against 0.667 for (d).
+- **Per phase shares** of gaze and both hands from one answer every 2 s (vlm_fps 0.5); the labelled frames are always asked,
+  and only the regular answers count in the shares.
+
+The targets and the 1 s event tolerance stay unchanged. The reported v2 result is the score on the held out labels
+(Frames v2, Events v2), made after the tag; dev scores 1 and 2 are "seen during development".
