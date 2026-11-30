@@ -75,8 +75,9 @@ The flagship's stored scores use SigLIP at 2 samples per second and VLM windows 
 | Adjustment and Inspection | 98.42 |
 | Assembly and Installation | 99.79 |
 
-**Confusion matrix.** The full matrix stays on the server (it is drawn from the frame counts in data/qisens/validation). The
-figure is made with the command in section 8 and goes into figures/confusion_flagship.png once approved.
+**Confusion matrix** (frame counts, approved by Khurshid; the matrix itself stays on the server):
+
+![Confusion matrix of the flagship](figures/confusion_flagship.png)
 
 ### 2.4 Error analysis
 
@@ -148,7 +149,8 @@ the descriptions (a second chat that saw only the class table), so the class set
 ## 5. The 10 company measurements
 
 Targets frozen on 2026-11-26, before any scoring. Hand labels: one annotator (Khurshid); #3 and #6 on the public COCO 2017 val
-keypoints.
+keypoints. These are the **v1** results (the measurement methods of tag validation-freeze-1); they stay as they are. The v2
+methods for #7 to #10 get their own section once they are scored on held out labels.
 
 | # | measurement | result | target | verdict |
 | --- | --- | --- | --- | --- |
@@ -158,10 +160,10 @@ keypoints.
 | 4 | repetitive work | not scored | F1 at least 0.70 | not scored |
 | 5 | improvable motions | 3 of 4 suggestions useful, 1 partly useful: 0.75 | at least 60 % useful | meets |
 | 6 | hand travel (COCO) | wrist PCK@0.1 0.935; travel not measurable from single images | PCK 85 %, travel within 20 % | PCK part met |
-| 7 | tool pickup time | *value from the last score run, to be pasted* | recall and precision at least 0.70 | misses |
-| 8 | object placement time | *value from the last score run, to be pasted* | recall and precision at least 0.70 | misses |
-| 9 | two hand cooperation | *value from the last score run, to be pasted* (close to the target) | agreement at least 75 % | misses |
-| 10 | gaze direction | *value from the last score run, to be pasted* | agreement at least 70 % | misses |
+| 7 | tool pickup time | 1 mark, 0 system events: recall 0.0 | recall and precision at least 0.70 | misses |
+| 8 | object placement time | 10 marks, 0 system events: recall 0.0 | recall and precision at least 0.70 | misses |
+| 9 | two hand cooperation | 30 labels, 25 with a system answer: agreement 0.72 (close) | agreement at least 75 % | misses |
+| 10 | gaze direction | 30 labels, 23 with a system answer: agreement 0.348 | agreement at least 70 % | misses |
 
 **Why each miss, and the fix:**
 - **#1 process time:** one of the five phase durations is more than 10 % off, mostly because the intro is counted into Removal
