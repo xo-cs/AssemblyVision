@@ -65,6 +65,9 @@ STAGE_NAMES = {"ingest": "Ingest", "shots": "Shots", "reference": "Reference fra
 PAGES = (("new", "New analysis"), ("results", "Results"), ("runs", "Runs"), ("live", "Live"), ("labels", "Labels"),
          ("ratings", "Ratings"))
 HIDDEN_NAV = ("labels", "ratings")        # shown per account at page load: Labels to the team, Ratings to the mentor
+# off since 2026-12-03 (demo): the Labels and Ratings pages are hidden for every account and their links show Results;
+# AV_SHOW_LABELS=1 turns them back on. The saved labels and ratings stay where they are (score_measurements reads them).
+SHOW_LABELS = os.environ.get("AV_SHOW_LABELS") == "1"
 UI_DIR = Path(__file__).resolve().parent
 NO_LABELS = "No hand labels for this video, so accuracy cannot be scored."
 
@@ -1350,13 +1353,14 @@ class GradioApp:
                 active = self.store.active_run()
                 page = q.get("view") if q.get("view") in keys else ("results" if q.get("run") else "new")
                 mentor = is_mentor(_user(request))
-                if (page == "labels" and mentor) or (page == "ratings" and not mentor):
+                if (page == "labels" and mentor) or (page == "ratings" and not mentor) or \
+                        (page in HIDDEN_NAV and not SHOW_LABELS):
                     page = "results"                   # each page only for its accounts (the saves check too)
                 nav = goto(page)
                 for i, k in enumerate(keys):
                     if k in HIDDEN_NAV:
                         nav[1 + i] = gr.Button(elem_classes=["av-nav"] + (["av-active"] if k == page else []),
-                                               visible=(k == "ratings") == mentor)
+                                               visible=SHOW_LABELS and (k == "ratings") == mentor)
                 runs = gr.update(choices=self.run_choices())
                 from .gt_tab import task_choices
                 return [gr.update(choices=self.run_choices(run_id), value=run_id), active, *job_values(active),
