@@ -49,7 +49,12 @@ class ReportExportTest(unittest.TestCase):
             root = Path(d)
             make_run(root)
             out = R.export_run(root, 0)
-            self.assertEqual(sorted(p.name for p in out.iterdir()), ["metrics.csv", "report.json", "report.pdf", "steps.csv"])
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             ["download", "layout.txt", "metrics.csv", "report.json", "report.pdf", "steps.csv"])
+            names = sorted(p.name for p in (out / "download").iterdir())      # the files under their download names
+            self.assertEqual(len(names), 4)
+            self.assertTrue(all(n.startswith("AssemblyVision_Report_") for n in names), names)
+            self.assertEqual({n.rsplit(".", 1)[1] for n in names}, {"pdf", "json", "csv"})
             rep = json.loads((out / "report.json").read_text())
             self.assertEqual([s["label"] for s in rep["steps"]], ["A", "B"])
             self.assertGreater(rep["steps"][0]["phase_confidence"], 0.95)       # the scores agree with the steps

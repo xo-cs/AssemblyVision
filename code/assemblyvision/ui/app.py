@@ -170,10 +170,28 @@ class TextGZip:
         self.app, self.gz = app, GZipMiddleware(app, minimum_size=1024, compresslevel=5)
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http" and not any(x in scope.get("path", "") for x in self.SKIP):
+        path = scope.get("path", "")
+        if scope.get("type") == "http" and not any(x in path for x in self.SKIP):
             await self.gz(scope, receive, send)
+        elif scope.get("type") == "http" and "/file=" in path and "/export/rev" in path and "/download/" in path:
+            await self.app(scope, receive, attachment(send, path.rsplit("/", 1)[-1]))
         else:
             await self.app(scope, receive, send)
+
+
+def attachment(send, name: str):
+    """A send that marks the response as a download named name (report files: the browser keeps the name)."""
+    from urllib.parse import quote, unquote
+    name = unquote(name)
+    safe = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "_" for c in name)
+
+    async def wrapped(message):
+        if message.get("type") == "http.response.start":
+            headers = [(k, v_) for k, v_ in message.get("headers", []) if k.lower() != b"content-disposition"]
+            headers.append((b"content-disposition", f"attachment; filename=\"{safe}\"; filename*=UTF-8''{quote(name)}".encode()))
+            message = {**message, "headers": headers}
+        await send(message)
+    return wrapped
 
 
 def _trim_png(data: bytes, pad: int = 6) -> bytes:
@@ -1099,6 +1117,49 @@ class GradioApp:
         self.audit(user, "export_report", run_id, "rev0" if made else "download")
         return "<span class='av-hint'>Report files of every revision (PDF, JSON, CSV).</span>", self.export_files(run_id)
 
+    def report_view(self, run_id: str | None, user: str = "interface") -> str:
+        """The Report tab: the PDF of the newest revision as page images in a box with its own scroll (made on the first
+        open and kept per run and revision), the download buttons under it, links to the earlier revisions."""
+        from ..output import report as R
+        if not run_id:
+            return ""
+        root = self.store.paths(run_id).root
+        note = ""
+        if not (root / "export" / "rev0").exists():           # revision 0 is made on the first open
+            note, _ = self.export_report(run_id, user)
+        revs = sorted((p for p in (root / "export").glob("rev*") if p.is_dir() and p.name[3:].isdigit()),
+                      key=lambda p: int(p.name[3:])) if (root / "export").is_dir() else []
+        if not revs:
+            return v.section_title("Report") + (note or v.note("No report could be made for this run."))
+        out = revs[-1]
+        try:
+            pdf = R.current_pdf(out)
+            pages = R.preview_pages(out, pdf)
+            dl = R.make_downloads(out, pdf=pdf)
+        except (OSError, ValueError, KeyError, AvError) as e:
+            return v.section_title("Report") + v.note(f"The report could not be shown: {e}")
+        meta = json.loads((out / "report.json").read_text()).get("revision", {})
+        head = v.section_title("Report", f"Revision {out.name[3:]} ({meta.get('note') or meta.get('by') or 'as computed'}), "
+                               f"{len(pages)} pages. Scroll inside the box; the files are below.")
+        view = "".join(f"<figure class='av-pdf-page'><img loading='lazy' alt='Report page {k + 1}' "
+                       f"src='{v.esc(self._file_url(p) or '')}'><figcaption>Page {k + 1} of {len(pages)}</figcaption></figure>"
+                       for k, p in enumerate(pages)) or v.note("The page preview could not be made (pdftoppm).")
+        labels = {"report.pdf": "Download PDF", "report.json": "Download JSON", "metrics.csv": "Download CSV (metrics)",
+                  "steps.csv": "Download CSV (steps)"}
+        buttons = "".join(f"<a class='av-dl' href='{v.esc(self._file_url(path) or '')}' download='{v.esc(path.name)}'>"
+                          f"{labels[k]}</a>" for k, path in dl.items() if self._file_url(path))
+        older = []
+        for r in revs[:-1]:
+            try:
+                d = R.make_downloads(r, pdf=r / "report.pdf")
+            except (OSError, ValueError, KeyError):
+                continue
+            if "report.pdf" in d and self._file_url(d["report.pdf"]):
+                older.append(f"<a href='{v.esc(self._file_url(d['report.pdf']))}' download='{v.esc(d['report.pdf'].name)}'>"
+                             f"revision {r.name[3:]}</a>")
+        more = f"<p class='av-hint'>Earlier revisions (PDF as saved then): {', '.join(older)}.</p>" if older else ""
+        return head + f"<div class='av-pdf-view'>{view}</div><div class='av-dl-row'>{buttons}</div>" + more
+
     def export_files(self, run_id: str | None) -> list:
         if not run_id:
             return []
@@ -1406,15 +1467,7 @@ class GradioApp:
                                                                 "the share of frames that had the keypoints it needs."))
                                         metrics_html = gr.HTML()
                                 with gr.Tab("Report", id="report") as t_report:
-                                    with gr.Column(elem_classes=["av-card"]):
-                                        gr.HTML(v.section_title("Report", "PDF, JSON and CSV of the run, with every saved "
-                                                                "revision."))
-                                        with gr.Row(elem_classes=["av-actions"]):
-                                            exp_btn = gr.Button("Export report", variant="secondary",
-                                                                elem_classes=["av-fit"])
-                                        exp_msg = gr.HTML()
-                                        exp_files = gr.File(label="Report files", file_count="multiple",
-                                                            interactive=False, visible=False)
+                                    report_html = gr.HTML(elem_classes=["av-card"])
                                     notices_html = gr.HTML(elem_classes=["av-card"])
 
                         # --- Suggestions (under Results in the sidebar) ----------------------
@@ -1454,16 +1507,13 @@ class GradioApp:
                     + (v.img_html(r["timeline"], "Process timeline") if r["timeline"] is not None
                        else v.note("No steps were stored for this run."))
 
-            def files_update(files):
-                return gr.update(value=files or None, visible=bool(files))
-
             res_tab = gr.State("overview")
             TAB_OUT = {"overview": [res_kpis, note, video_card, video_head, overlay, timeline_img],
                        "phases": [phases_html, eval_html, corr_df, corr_msg, cycle_html],
                        "ergonomics": [bend_img, reach_dd, reach_html, v2_html],
                        "movement": [floor_html, path_html, mv3_html, mv4_html],
                        "tools": [tools_out], "metrics": [metrics_html],
-                       "report": [exp_msg, exp_files, notices_html]}
+                       "report": [report_html, notices_html]}
 
             def tab_values(tab, run_id, mode="2D"):
                 """The values of one Results tab for this run (the cached results() and per section builders)."""
@@ -1491,7 +1541,7 @@ class GradioApp:
                     return [self.tools_html(run_id)]
                 if tab == "metrics":
                     return [r["metrics_html"]]
-                return ["", files_update(self.export_files(run_id)), r["notices_html"]]
+                return [self.report_view(run_id), r["notices_html"]]
 
             def safe_tab(tab, run_id, mode="2D"):
                 try:
@@ -1626,16 +1676,10 @@ class GradioApp:
 
             corr_prev.click(self.correction_preview, [run_dd, corr_df], corr_msg)
             def on_approve(run_id, rows, note_text, request):
-                msg_, files = self.correction_approve(run_id, rows, note_text, _user(request))
-                return msg_, files_update(files), self.correction_rows(run_id)
-
-            def on_export(run_id, request):
-                msg_, files = self.export_report(run_id, _user(request))
-                return msg_, files_update(files)
+                msg_, _ = self.correction_approve(run_id, rows, note_text, _user(request))
+                return msg_, self.report_view(run_id), self.correction_rows(run_id)
             on_approve.__annotations__["request"] = gr.Request
-            on_export.__annotations__["request"] = gr.Request
-            corr_ok.click(on_approve, [run_dd, corr_df, corr_note], [corr_msg, exp_files, corr_df])
-            exp_btn.click(on_export, run_dd, [exp_msg, exp_files])
+            corr_ok.click(on_approve, [run_dd, corr_df, corr_note], [corr_msg, report_html, corr_df])
         self.demo = demo
         return demo
 

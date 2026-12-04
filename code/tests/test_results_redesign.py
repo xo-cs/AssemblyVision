@@ -36,6 +36,21 @@ class FilterTableTest(unittest.TestCase):
         self.assertIn("not available", v.clip_player(None, 0.0, [(1, 2)]))
 
 
+class ReportNameTest(unittest.TestCase):
+    def test_download_stem(self):
+        from assemblyvision.output.report import download_stem
+        rep = {"video": "Bogie line 3 (front).mp4", "source": "public", "run_id": "run_x",
+               "timestamps": {"run_created_utc": "2026-10-25T06:37:06Z"}}
+        self.assertEqual(download_stem(rep), "AssemblyVision_Report_Bogie_line_3_front_2026-10-25")
+        self.assertEqual(download_stem({**rep, "video": "\u53f0\u8eca\u6574\u5099.mp4"}), "AssemblyVision_Report_run_x_2026-10-25")
+        self.assertEqual(download_stem({**rep, "source": "qisens"}), "AssemblyVision_Report_run_x_2026-10-25")
+
+    def test_text_wrap_counts_wide_characters(self):
+        from assemblyvision.output.report_pdf import text_width, wrap
+        self.assertGreater(text_width("\u53f0\u8eca", 10), text_width("ab", 10))
+        self.assertTrue(all(text_width(x, 9) <= 200 for x in wrap("word " * 80, 9, 200)))
+
+
 class FastStartTest(unittest.TestCase):
     def test_copy_has_the_index_first_and_the_original_is_kept(self):
         if not shutil.which("ffmpeg"):

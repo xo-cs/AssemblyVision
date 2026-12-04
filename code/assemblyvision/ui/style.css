@@ -515,3 +515,10 @@ html.av-dark .av-theme-btn .t-night { display: none !important; }
 .av-logo .av-logo-dark { display: none; }
 html.av-dark .av-logo.av-logo-two .av-logo-light { display: none !important; }
 html.av-dark .av-logo.av-logo-two .av-logo-dark { display: block !important; }
+/* the Report tab: the PDF pages in a box with its own scroll, the download buttons under it */
+.av-pdf-view { height: 760px; overflow-y: auto; overscroll-behavior: contain; background: var(--av-fill); border: 1px solid var(--av-line-strong);
+  border-radius: var(--av-radius-s); padding: 18px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.av-pdf-page { margin: 0; width: min(100%, 720px); }
+.av-pdf-page img { display: block; width: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
+.av-pdf-page figcaption { text-align: center; font-size: 12px; color: var(--av-grey); margin-top: 6px; }
+.av-dl-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 4px 0; }

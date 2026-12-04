@@ -240,96 +240,86 @@ def video_title(rep: dict) -> str:
     return ("QiSens video" if rep.get("source") == "qisens" else "Video") + mins
 
 
-def write_pdf(path: Path, rep: dict) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    from matplotlib import pyplot as plt
-    cjk = cjk_font()
-    fonts = {"font.family": ["DejaVu Sans"] + ([cjk] if cjk else []),
-             "font.monospace": ["DejaVu Sans Mono"] + ([cjk] if cjk else []), "pdf.fonttype": 42}
-    with plt.rc_context(fonts):                # Japanese, Chinese and Korean characters fall back to the CJK font
-        _write_pdf(path, rep)
+def write_pdf(path: Path, rep: dict, root: Path) -> int:
+    """The PDF report (output/report_pdf.py); returns its page count."""
+    from .report_pdf import write
+    return write(path, rep, root)
 
 
-def _write_pdf(path: Path, rep: dict) -> None:
-    from matplotlib import pyplot as plt
-    from matplotlib.backends.backend_pdf import PdfPages
+def download_stem(rep: dict) -> str:
+    """AssemblyVision_Report_<video name or run label>_<YYYY-MM-DD>: safe characters only. A QiSens video's name is never
+    used (the app never shows it), nor one with other than ASCII letters (Japanese names): the run ID instead."""
+    import re
+    name = Path(rep.get("video") or "").stem
+    if rep.get("source") == "qisens" or not name or not name.isascii():
+        name = rep.get("run_id") or "run"
+    name = re.sub(r"[^A-Za-z0-9.-]+", "_", name).strip("._")[:60] or "run"
+    day = (rep.get("timestamps", {}).get("run_created_utc") or rep.get("timestamps", {}).get("exported_utc") or "")[:10]
+    return f"AssemblyVision_Report_{name}" + (f"_{day}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) else "")
 
-    def text_page(pdf, title: str, lines: list[str], per_page: int = 52) -> None:
-        for i in range(0, max(len(lines), 1), per_page):
-            fig = plt.figure(figsize=(8.27, 11.69))
-            fig.text(0.07, 0.96, title + (" (continued)" if i else ""), fontsize=13, weight="bold", va="top")
-            fig.text(0.07, 0.93, "\n".join(lines[i:i + per_page]), fontsize=7.5, family="monospace", va="top")
-            pdf.savefig(fig)
-            plt.close(fig)
-    rev = rep["revision"]
-    with PdfPages(path, metadata={"Title": f"AssemblyVision report {rep['run_id']} rev {rev['number']}",
-                                  "Creator": "AssemblyVision"}) as pdf:
-        fig = plt.figure(figsize=(8.27, 11.69))
-        fig.text(0.07, 0.96, "AssemblyVision run report", fontsize=16, weight="bold", va="top")
-        ts = rep["timestamps"]
-        head = [f"Run {rep['run_id']} ({rep['source']}), video {video_title(rep)}, {rep['duration_s']} s",
-                f"Revision {rev['number']} ({rev['by']}: {rev['note']})" + (f", based on rev {rev['based_on']}"
-                                                                           if rev.get("based_on") is not None else ""),
-                f"Run created {ts['run_created_utc']}, finished {ts['run_finished_utc']}, exported {ts['exported_utc']}",
-                f"Step engine {rep.get('effective_engine') or rep['step_engine']} (chosen: {rep['step_engine']}), "
-                f"status {rep['status']}, "
-                f"{rep['phases_found']} of {rep['phases_expected']} phases"]
-        if rep["eval"]:
-            m = rep["eval"]["metrics"]
-            head.append(f"Eval against {rep['eval']['gt_file']}: frame accuracy {m.get('frame_accuracy')}, "
-                        f"edit {m.get('edit')}, F1@50 {m.get('f1_50')}, boundary MAE {m.get('boundary_mae_s')} s")
-        fig.text(0.07, 0.92, "\n".join(head), fontsize=9, va="top")
-        ax = fig.add_axes([0.07, 0.66, 0.86, 0.12])
-        cmap = plt.get_cmap("tab10")
-        for s in rep["steps"]:
-            col = (0.85, 0.85, 0.85) if s["label"] == "other" else cmap(s["step"] % 10)
-            ax.barh(0, s["end_s"] - s["start_s"], left=s["start_s"], color=col, edgecolor="white")
-            if s["label"] != "other":
-                c = s.get("phase_confidence")
-                ax.text((s["start_s"] + s["end_s"]) / 2, 0, f"{s['step']}" + ("" if c is None else f"\n{c:.2f}"),
-                        ha="center", va="center", fontsize=7)
-        ax.set_yticks([])
-        ax.set_xlabel("time (s); label: step and phase confidence")
-        ax.set_xlim(0, float(rep["duration_s"] or max(s["end_s"] for s in rep["steps"])))
-        rows = [[s["step"], s["label"], f"{s['start_s']:.1f}", f"{s['end_s']:.1f}", f"{s['end_s'] - s['start_s']:.1f}",
-                 "-" if s.get("phase_confidence") is None else f"{s['phase_confidence']:.2f}", source_label(s.get("source"))]
-                for s in rep["steps"]]
-        tax = fig.add_axes([0.07, 0.08, 0.86, 0.52])
-        tax.axis("off")
-        if rows:
-            t = tax.table(cellText=rows[:40], colLabels=["step", "label", "start s", "end s", "duration s", "confidence",
-                                                         "source"],
-                          loc="upper center", cellLoc="left")
-            t.auto_set_font_size(False)
-            t.set_fontsize(8)
-        pdf.savefig(fig)
-        plt.close(fig)
-        mlines = [f"{'step':>4}  {'label':<28} {'metric':<22} {'value':>10} {'unit':<8} {'cov':>6}  flags"]
-        for r in rep["metrics"]:
-            mlines.append(f"{r.get('step', ''):>4}  {r.get('label', '')[:28]:<28} {r.get('metric', '')[:22]:<22} "
-                          f"{r.get('value', ''):>10} {r.get('unit', ''):<8} {r.get('coverage', ''):>6}  {r.get('flags', '')}")
-        text_page(pdf, "Motion metrics", mlines)
-        if rep.get("extra"):
-            from . import extras as X
-            X.add_pages(pdf, rep, text_page)
-        if rep.get("measures_v2"):
-            from ..analysis.measures_v2 import report_lines
-            text_page(pdf, "Measurements v2", [x[:98] for x in report_lines(rep["measures_v2"], rep["steps"])])
-        nlines = [f"[{n.get('stage', '')}] {n.get('code', '')} {n.get('text', '')}"
-                  + (f" ({n['detail']})" if n.get("detail") else "") for n in rep["notices"]] or ["none"]
-        pv = rep["provenance"]
-        plines = [f"run commit {pv['run_commit']}, export commit {pv['export_commit']}",
-                  f"config sha256 {pv['config_sha256']}",
-                  f"GPU {pv['gpu']}", f"versions {pv['versions']}", "models:"]
-        plines += [f"  {m['role']:<11} {m['file']}  sha256 {m['sha256']}" for m in pv["models"]]
-        wrapped = []
-        for line in ["Notices:", *nlines, "", "Provenance:", *plines]:
-            while len(line) > 98:
-                wrapped.append(line[:98])
-                line = "    " + line[98:]
-            wrapped.append(line)
-        text_page(pdf, "Notices and provenance", wrapped)
+
+DOWNLOADS = {"report.pdf": ".pdf", "report.json": ".json", "metrics.csv": ".csv", "steps.csv": "_steps.csv"}
+LAYOUT = "2"                       # the PDF layout of output/report_pdf.py (2026-12-04); layout.txt in a revision folder
+LAYOUT2_PDF = "report_layout2.pdf"
+
+
+def current_pdf(out: Path) -> Path:
+    """The revision's PDF in the current layout: report.pdf when it was made in it, else report_layout2.pdf, made once from
+    the revision's report.json (the earlier report.pdf of the revision stays as it was)."""
+    marker = out / "layout.txt"
+    if marker.is_file() and marker.read_text().strip() == LAYOUT:
+        return out / "report.pdf"
+    pdf = out / LAYOUT2_PDF
+    if not pdf.is_file():
+        rep = json.loads((out / "report.json").read_text())
+        tmp = out / (LAYOUT2_PDF + ".part")
+        write_pdf(tmp, rep, out.parent.parent)
+        tmp.replace(pdf)
+    return pdf
+
+
+def preview_pages(out: Path, pdf: Path, dpi: int = 110) -> list[Path]:
+    """PNG pages of the PDF for the page's preview (pdftoppm), made once per revision and PDF; [] when it fails."""
+    import subprocess
+    d = out / "preview"
+    stamp = d / "source.txt"
+    key = f"{pdf.name} {pdf.stat().st_mtime_ns} {dpi}"
+    if not (stamp.is_file() and stamp.read_text() == key):
+        d.mkdir(exist_ok=True)
+        for old in d.glob("page-*.png"):
+            old.unlink()
+        r = subprocess.run(["pdftoppm", "-r", str(dpi), "-png", str(pdf), str(d / "page")], capture_output=True)
+        if r.returncode != 0:
+            return []
+        stamp.write_text(key)
+    return sorted(d.glob("page-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+
+
+def make_downloads(out: Path, rep: dict | None = None, pdf: Path | None = None) -> dict[str, Path]:
+    """<rev folder>/download/ with the report files under their download names (hard links, else copies); {kind: path}.
+    pdf: the PDF to offer (default report.pdf)."""
+    import os
+    import shutil
+    rep = rep or json.loads((out / "report.json").read_text())
+    stem = download_stem(rep)
+    d = out / "download"
+    d.mkdir(exist_ok=True)
+    got = {}
+    for src, suffix in DOWNLOADS.items():
+        path = (pdf or out / src) if src == "report.pdf" else out / src
+        if not path.is_file():
+            continue
+        dest = d / f"{stem}{suffix}"
+        if dest.exists() and src == "report.pdf" and dest.stat().st_ino != path.stat().st_ino and \
+                dest.stat().st_mtime < path.stat().st_mtime:
+            dest.unlink()                                # a newer layout of the PDF replaces the offered copy
+        if not dest.exists():
+            try:
+                os.link(path, dest)
+            except OSError:
+                shutil.copy2(path, dest)
+        got[src] = dest
+    return got
 
 
 STEP_COLS = ["step", "label", "start_s", "end_s", "source", "score", "phase_confidence"]
@@ -351,5 +341,7 @@ def export_run(root: Path, number: int | None = None, steps_csv: Path | None = N
     (out / "report.json").write_text(json.dumps(rep, indent=1, default=str) + "\n")
     write_csv(out / "steps.csv", rep["steps"], STEP_COLS)
     write_csv(out / "metrics.csv", rep["metrics"], METRIC_COLS)
-    write_pdf(out / "report.pdf", rep)
+    write_pdf(out / "report.pdf", rep, root)
+    (out / "layout.txt").write_text(LAYOUT + "\n")
+    make_downloads(out, rep)
     return out
