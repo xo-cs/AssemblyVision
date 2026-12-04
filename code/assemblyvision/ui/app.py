@@ -1198,17 +1198,20 @@ class GradioApp:
         return s is not None and s.status == "running"
 
     def logo_html(self) -> str:
-        """The QiSens logo under the server status (ui/static/qisens_logo.svg or .png when present, inlined), else the
-        name as a word mark."""
+        """The QiSens logo under the server status: ui/static/qisens_logo.png in light mode and qisens_logo_dark.png
+        (lighter colours) in night mode, both inlined with their transparent margins trimmed; style.css shows the one of
+        the mode, so the button switches it at once. Without the files, the name as a word mark."""
         import base64
-        for name, mime in (("qisens_logo.svg", "image/svg+xml"), ("qisens_logo.png", "image/png")):
+
+        def img(name: str, cls: str) -> str:
             f = UI_DIR / "static" / name
-            if f.is_file():
-                data = f.read_bytes()
-                if mime == "image/png":
-                    data = _trim_png(data)
-                return (f"<div class='av-logo'><img alt='QiSens' src='data:{mime};base64,"
-                        f"{base64.b64encode(data).decode()}'></div>")
+            if not f.is_file():
+                return ""
+            return (f"<img class='{cls}' alt='QiSens' src='data:image/png;base64,"
+                    f"{base64.b64encode(_trim_png(f.read_bytes())).decode()}'>")
+        light, dark = img("qisens_logo.png", "av-logo-light"), img("qisens_logo_dark.png", "av-logo-dark")
+        if light:
+            return f"<div class='av-logo{' av-logo-two' if dark else ''}'>{light}{dark}</div>"
         return "<div class='av-logo'><span class='av-logo-word'>QiSens</span><span class='av-logo-sub'>project partner</span></div>"
 
     def server_html(self) -> str:

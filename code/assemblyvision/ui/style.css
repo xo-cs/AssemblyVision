@@ -510,6 +510,8 @@ html.av-dark .av-theme-btn .t-night { display: none !important; }
 .av-tools-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .av-tools-grid .av-tools-player { position: sticky; top: 56px; }
 @media (max-width: 1100px) { .av-tools-grid { grid-template-columns: minmax(0, 1fr); } }
-/* night mode: the logo keeps its colours on a soft light rounded patch (the img is inverted twice, so this background
-   shows as set), no border */
-html.av-dark .av-logo img { background: #f3f3f1; border-radius: 12px; padding: 8px 10px; box-sizing: border-box; }
+/* the logo of the mode: qisens_logo.png in light mode, qisens_logo_dark.png in night mode, both straight on the sidebar
+   (the night page is inverted and every img inverted back, so the dark logo shows in its own colours) */
+.av-logo .av-logo-dark { display: none; }
+html.av-dark .av-logo.av-logo-two .av-logo-light { display: none !important; }
+html.av-dark .av-logo.av-logo-two .av-logo-dark { display: block !important; }
