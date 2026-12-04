@@ -62,8 +62,8 @@ STAGE_NAMES = {"ingest": "Ingest", "shots": "Shots", "reference": "Reference fra
                "tracking": "Tracking", "vlm_scores": "Phase scores (VLM)", "siglip_scores": "Phase scores (SigLIP)",
                "segmentation": "Steps", "metrics": "Motion metrics", "overlay": "Overlay video",
                "body3d": "3D body", "eval": "Evaluation"}
-PAGES = (("new", "New analysis"), ("results", "Results"), ("runs", "Runs"), ("live", "Live"), ("labels", "Labels"),
-         ("ratings", "Ratings"))
+PAGES = (("new", "New analysis"), ("results", "Results"), ("suggestions", "Suggestions"), ("runs", "Runs"), ("live", "Live"),
+         ("labels", "Labels"), ("ratings", "Ratings"))
 HIDDEN_NAV = ("labels", "ratings")        # shown per account at page load: Labels to the team, Ratings to the mentor
 # off since 2026-12-03 (demo): the Labels and Ratings pages are hidden for every account and their links show Results;
 # AV_SHOW_LABELS=1 turns them back on. The saved labels and ratings stay where they are (score_measurements reads them).
@@ -176,6 +176,19 @@ class TextGZip:
             await self.app(scope, receive, send)
 
 
+def merge_hands(events: list[dict]) -> list[dict]:
+    """Tool events with the left and right hand at the same second (same event and object) as one row."""
+    groups: dict[tuple, list[dict]] = {}
+    for e in events:
+        groups.setdefault((int(round(e["t_s"])), e["kind"], e["object"]), []).append(e)
+    out = []
+    for (_, kind, obj), es in groups.items():
+        hands = sorted({e["hand"] for e in es})
+        out.append({"t_s": min(e["t_s"] for e in es), "kind": kind, "object": obj,
+                    "hand": " and ".join(hands), "n": len(es)})
+    return sorted(out, key=lambda e: (e["t_s"], e["kind"], e["object"]))
+
+
 class GradioApp:
     def __init__(self, cfg: Config, sources: list[str], repo_root: Path = REPO_ROOT, worker_cmd=None,
                  port: int = PORT, live=None):
@@ -249,7 +262,7 @@ class GradioApp:
             for r in self.curated_runs():
                 rid, t0, failed = r["run_id"], T.monotonic(), []
                 for name, f in (("results", self.results), ("floor", self.floor_html), ("reach", self.reach_html),
-                                ("extras", self.extras_html), ("3D", lambda x: self.player_html(x, "3D")),
+                                ("extras", self.cycle_times_html), ("3D", lambda x: self.player_html(x, "3D")),
                                 ("players", lambda x: PF.make_all(self.store.paths(x).root))):
                     try:
                         f(rid)
@@ -616,14 +629,20 @@ class GradioApp:
         if step and step != ALL_STEPS:
             rows = [r for r in rows if r["step"] == int(step)]
         names, bands = self._step_names(run_id), self._bands(run_id)
-        out = [[v.esc(names.get(r["step"], r["label"])),
+        phase = lambda r: names.get(r["step"], r["label"])
+        out = [[v.esc(phase(r)),
                 ("" if v.metric_band(r["metric"]) is None else v.band_dot(v.metric_band(r["metric"])))
                 + f"{v.esc(v.metric_label(r['metric'], bands))}<code class='av-key av-mono'>{v.esc(r['metric'])}</code>",
                 v.metric_value(r["value"], r["unit"]),
                 "" if r["coverage"] is None else f"{100 * r['coverage']:.0f} %", v.flag_pills(r["flags"])]
                for r in rows]
-        return v.table(["Step", "Metric", "Value", "Coverage", "Flags"], out, num={2, 3}, raw={0, 1, 4},
-                       empty="No motion metrics for this run.", scroll=True)
+        csv_path = self.store.paths(run_id).root / "metrics.csv"
+        url = self._file_url(csv_path) if csv_path.is_file() else None
+        dl = f"<a class='av-dl' href='{v.esc(url)}' download='metrics_{v.esc(run_id)}.csv'>Download CSV</a>" if url else ""
+        return v.filter_table(["Step", "Metric", "Value", "Coverage", "Flags"], out,
+                              [{"phase": phase(r)} for r in rows],
+                              [("phase", "Phase", list(dict.fromkeys(phase(r) for r in rows)))], "metrics",
+                              num={2, 3}, raw={0, 1, 4}, search=True, extra=dl, empty="No motion metrics for this run.")
 
     def bending_rows(self, run_id: str) -> list[tuple[str, list]]:
         rows = self.store.get_metrics(run_id)
@@ -637,17 +656,24 @@ class GradioApp:
             out.append((f"{s['step']} {s['label']}", [vals.get(f"bend_b{b}_s") for b in range(4)]))
         return out
 
-    def compare_source(self, run_id: str) -> tuple[str, float] | None:
-        """URL of the run's constant frame rate video, served like the overlay
-        (Gradio file route, data area in allowed_paths), and the time in it of
-        the overlay's first frame. The file is never opened here."""
-        p = self.store.paths(run_id)
-        if not p.cfr.is_file() or self.store.overlay_path(run_id) is None:
-            return None
+    def overlay_offset(self, run_id: str) -> float:
+        """The time in the raw video of the overlay's first frame (the overlay starts at the first shot)."""
         m = self.store.get_run(run_id)
         fps = float(m.get("ingest", {}).get("cfr", {}).get("fps") or 0)
         first = min((i["start_frame"] for i in m.get("shots", {}).get("items", [])), default=0)
-        return "gradio_api/file=" + quote(str(p.cfr)), (first / fps if fps else 0.0)
+        return first / fps if fps else 0.0
+
+    def compare_source(self, run_id: str) -> tuple[str, float] | None:
+        """URL of the run's constant frame rate video, served like the overlay
+        (Gradio file route, data area in allowed_paths), and the time in it of
+        the overlay's first frame. A copy with the index at the start is used once it exists (ui/faststart.py: made
+        in the background in the run's derived/ folder, the original is only read)."""
+        from . import faststart
+        p = self.store.paths(run_id)
+        if not p.cfr.is_file() or self.store.overlay_path(run_id) is None:
+            return None
+        src = faststart.copy_for(p.root, p.cfr)
+        return "gradio_api/file=" + quote(str(src)), self.overlay_offset(run_id)
 
     def video_head_html(self, run_id: str | None) -> str:
         """Overlay video card header; with a raw video, the Comparison mode button on the right."""
@@ -811,62 +837,118 @@ class GradioApp:
                  v.flag_pills(b.get("flags", ""))] for b in self.store.get_baseline(run_id)]
         return v.section_title("Cycle baseline", "Duration per phase over all its cycles: median and quartiles.") \
             + v.table(["Phase", "Cycles", "Median", "Q1", "Q3", "Flags"], rows, num={1, 2, 3, 4}, raw={0, 5},
-                      empty="No cycle baseline for this run.") + self.extras_html(run_id)
+                      empty="No cycle baseline for this run.")
 
-    def extras_html(self, run_id: str) -> str:
-        """Cycle time graph, the added measures and the rule based suggestions (output/extras.py)."""
+    def _extras(self, run_id: str) -> dict:
+        """output/extras.py of the run (cycles, floor path, suggestions), cached per run and its files."""
         from ..output import extras as X
         root = self.store.paths(run_id).root
+        return self.memo("extras", run_id, lambda: X.compute(root))
+
+    def cycle_times_html(self, run_id: str) -> str:
+        from ..output import extras as X
         try:
-            e = self.memo("extras", run_id, lambda: X.compute(root))
+            e = self._extras(run_id)
         except (OSError, ValueError, KeyError) as err:
-            return v.note(f"Added measures not available ({type(err).__name__}).")
-        out = v.section_title("Cycle times", "Duration of each phase; one bar per cycle when a phase repeats.") \
+            return v.note(f"Cycle times not available ({type(err).__name__}).")
+        return v.section_title("Cycle times", "Duration of each phase; one bar per cycle when a phase repeats.") \
             + v.img_html(X.cycle_png(e["cycles"]), "Cycle time graph")
+
+    def movement_path_html(self, run_id: str) -> str:
+        try:
+            e = self._extras(run_id)
+        except (OSError, ValueError, KeyError) as err:
+            return v.note(f"Movement path not available ({type(err).__name__}).")
         rows = [[v.esc(c["phase"]), c["cycle"], "-" if f["path_m"] is None else f"{f['path_m']:.2f} m", f"{100 * f['coverage']:.0f} %"]
                 for c, f in zip(e["cycles"], e["floor_path"])]
-        out += v.section_title("Movement path on the floor", "Mid hip on the GVHMR floor in metres, inside each shot part. Not validated.") \
-            + v.table(["Phase", "Cycle", "Path", "Phase covered"], rows, num={1, 2, 3}, raw={0}, empty="This run has no 3D body output.")
-        out += v.section_title("Improvement suggestions", "Suggestions, not findings: rule based on the metrics, experimental and not validated. "
-                               "A person must check the video before acting.")
-        s_rows = [[v.esc(s["phase"]), v.esc(s["rule"]), v.esc(s["suggestion"]), v.esc(f"{s['metric']} = {s['value']} {s['unit']} ({s['threshold']})"),
-                   v.esc(", ".join(f"{a:.0f} to {b:.0f} s" for a, b in s["time_ranges"]))] for s in e["suggestions"]]
-        out += v.table(["Phase", "Rule", "Suggestion", "Evidence", "Time ranges"], s_rows, raw={0, 1, 2, 3, 4}, empty="No rule was triggered.")
-        return out + "".join(v.note(n) for n in e["notes"]) + self.measures_v2_html(run_id)
+        return v.section_title("Movement path on the floor", "Mid hip on the GVHMR floor in metres, inside each shot part. "
+                               "Not validated.") \
+            + v.table(["Phase", "Cycle", "Path", "Phase covered"], rows, num={1, 2, 3}, raw={0},
+                      empty="This run has no 3D body output.")
 
-    def measures_v2_html(self, run_id: str) -> str:
-        """Tool events (with a play button each) and the gaze and both hands shares per phase of the measurements v2."""
+    def suggestions_html(self, run_id: str | None) -> str:
+        """The Suggestions page: one card per suggestion with a clip player that jumps to its time ranges (the Ratings
+        page player), the evidence in plain words and the exact numbers in a small details line."""
+        from ..output.extras import plain_evidence
+        if not run_id:
+            return v.note("Choose a run on the Results page first.")
+        try:
+            e = self._extras(run_id)
+        except (OSError, ValueError, KeyError, AvError) as err:
+            return v.note(f"Suggestions not available ({type(err).__name__}).")
+        ov = self.store.overlay_path(run_id)
+        paths = self.store.paths(run_id)
+        video = self._file_url(ov) if ov else (self._file_url(paths.cfr) if paths.cfr.is_file() else None)
+        off = self.overlay_offset(run_id) if ov else 0.0
+        head = (f"<p class='av-hint'>{len(e['suggestions'])} suggestions for {v.esc(self.choice_label(run_id))}. Suggestions, "
+                "not findings: rule based on the metrics, experimental and not validated. A person must check the video "
+                "before acting.</p>")
+        cards = []
+        for k, s in enumerate(e["suggestions"]):
+            ranges = ", ".join(f"{a:.0f} to {b:.0f} s" for a, b in s["time_ranges"])
+            cards.append(f"<div class='av-card av-sugg av-rate'><div class='av-sugg-head'><b>{k + 1}. {v.esc(s['phase'])}</b>"
+                         f"<span class='av-pill'>cycle {s['cycle']}</span><span class='av-pill'>{v.esc(s['rule'])}</span></div>"
+                         f"<p class='av-sugg-text'>{v.esc(s['suggestion'])}</p>{v.clip_player(video, off, s['time_ranges'], 380)}"
+                         f"<p>{v.esc(plain_evidence(s))}</p><p class='av-hint av-sugg-detail'>Details: {v.esc(s['metric'])} = "
+                         f"{v.esc(str(s['value']))} {v.esc(s['unit'])}; rule threshold {v.esc(str(s['threshold']))}; time "
+                         f"ranges {v.esc(ranges)}.</p></div>")
+        if not cards:
+            cards.append(v.note("No rule was triggered for this run."))
+        return head + "".join(cards) + "".join(v.note(n) for n in e["notes"])
+
+    def choice_label(self, run_id: str) -> str:
+        """The run's label in the Results picker."""
+        return next((lab for lab, rid in self.run_choices(run_id) if rid == run_id), run_id)
+
+    def _v2(self, run_id: str):
         from ..analysis import measures_v2 as M2
         paths = self.store.paths(run_id)
-        head = v.section_title("Measurements v2", "Tool pickup, object placement, two hand cooperation and gaze with the open "
-                               "vocabulary detector and the VLM. Validated only on held out labels (see the validation report).")
-        rec = M2.load(paths.root)
+        return M2.load(paths.root), M2.running(paths.root)
+
+    def v2_shares_html(self, run_id: str) -> str:
+        """Gaze and two hands per phase (measurements v2, answers every 2 s)."""
+        from ..analysis import measures_v2 as M2
+        head = v.section_title("Gaze and two hands per phase", "Share of the answers (one every 2 s, Qwen3 VL): gaze towards "
+                               "the hands or the work, and both hands doing the task. Held out agreement: gaze 0.889, both "
+                               "hands 0.63 (validation report).")
+        rec, running = self._v2(run_id)
         if rec is None:
-            return head + v.note("The v2 measurements are being computed." if M2.running(paths.root) else
-                                 "This run has no v2 measurements (tools/measures_v2.py).")
+            return head + v.note("Being computed." if running else "This run has no v2 measurements (tools/measures_v2.py).")
         from ..output.report import read_steps
-        steps = [{"label": s["label"], "start_s": float(s["start_s"]), "end_s": float(s["end_s"])}
-                 for s in read_steps(paths.root / "steps.csv")] if (paths.root / "steps.csv").is_file() else []
+        p = self.store.paths(run_id).root / "steps.csv"
+        steps = [{"label": s["label"], "start_s": float(s["start_s"]), "end_s": float(s["end_s"])} for s in read_steps(p)] \
+            if p.is_file() else []
         pct = lambda x: "-" if x is None else f"{100 * x:.0f} %"
-        ph = [[v.esc(p["phase"]), pct(p["gaze_work_share"]), p["gaze_answers"], pct(p["both_hands_share"]), p["hands_answers"],
-               p["pickups"], p["placements"]] for p in M2.per_phase(rec, steps)]
-        out = head + v.section_title("v2: gaze and two hands per phase", "Share of the answers per second: gaze towards the "
-                                     "hands or the work, and both hands doing the task (one answer every 2 s).") \
-            + v.table(["Phase", "Gaze to work", "Answers", "Both hands", "Answers", "Pickups", "Placements"], ph,
-                      num={1, 2, 3, 4, 5, 6}, raw={0}, empty="No phase.")
+        rows = [[v.esc(x["phase"]), pct(x["gaze_work_share"]), x["gaze_answers"], pct(x["both_hands_share"]), x["hands_answers"]]
+                for x in M2.per_phase(rec, steps)]
+        return head + v.table(["Phase", "Gaze to work", "Answers", "Both hands", "Answers"], rows, num={1, 2, 3, 4}, raw={0},
+                              empty="No phase.")
+
+    def tools_html(self, run_id: str) -> str:
+        """Tool use (experimental): the v2 tool events, left and right hand at the same second merged into one row, with
+        tool and event filters, a count line, a scroll box and a Play button per row (1 s before the event)."""
+        head = v.section_title("Tool use (experimental)", "Experimental, not validated: the open vocabulary detector often "
+                               "names the same tool in every frame; on held out labels no event matched (validation report).")
+        rec, running = self._v2(run_id)
+        if rec is None:
+            return head + v.note("Being computed." if running else "This run has no v2 measurements (tools/measures_v2.py).")
+        merged = merge_hands(rec["events"])
+        paths = self.store.paths(run_id)
         video = self._file_url(paths.cfr) if paths.cfr.is_file() else None
         rows = [[v.clock(e["t_s"]), v.esc(e["object"]), v.esc(e["kind"]), v.esc(e["hand"]),
-                 (f"<button class='av-range-btn' data-seek='{max(0.0, e['t_s'] - 1.0):.2f}'>Play</button>" if video else "-")]
-                for e in rec["events"]]
-        player = ("<video controls preload='metadata' controlslist='nodownload noplaybackrate' disablepictureinpicture "
-                  f"oncontextmenu='return false' style='width:100%;max-height:360px;background:#000' "
-                  f"src='{html.escape(video, quote=True)}'></video>") if video and rows else ""
-        out += v.section_title("v2: tool events (experimental)", f"Experimental, not validated: the open vocabulary detector "
-                               f"often names the same tool in every frame. {len(rec['events'])} events ({rec['candidates']} "
-                               f"candidates, {rec['dropped_by_vlm']} dropped by the VLM check). Play starts 1 s before the event.")
-        out += f"<div class='av-rate'>{player}" + v.table(["Time", "Tool or object", "Event", "Hand", ""], rows, raw={1, 2, 3, 4},
-                                                          empty="No tool event found.") + "</div>"
-        return out
+                 f"<button class='av-range-btn' data-seek='{max(0.0, e['t_s'] - 1.0):.2f}'>Play</button>" if video else "-"]
+                for e in merged]
+        attrs = [{"tool": e["object"], "kind": e["kind"]} for e in merged]
+        counts = {k: sum(e["kind"] == k for e in merged) for k in ("pickup", "placement")}
+        top = (f"<p class='av-count'>{len(merged)} rows ({counts['pickup']} pickups, {counts['placement']} placements) from "
+               f"{len(rec['events'])} hand events; {rec['candidates']} candidates, {rec['dropped_by_vlm']} dropped by the "
+               f"VLM check.</p>")
+        player = v.clip_player(video, 0.0, [], 320) if video and rows else ""
+        table = v.filter_table(["Time", "Tool or object", "Event", "Hand", ""], rows, attrs,
+                               [("tool", "Tool", sorted({e["object"] for e in merged})), ("kind", "Event", ["pickup", "placement"])],
+                               "rows", num={0}, raw={1, 2, 3, 4}, empty="No tool event found.")
+        return head + top + (f"<div class='av-rate av-tools-grid'><div>{table}</div><div class='av-tools-player'>{player}"
+                             "<p class='av-hint'>Play starts 1 s before the event.</p></div></div>" if player else table)
 
     def eval_text(self, run_id: str) -> str:
         ev = self.store.get_eval(run_id)
@@ -1099,6 +1181,17 @@ class GradioApp:
         s = self.live.session
         return s is not None and s.status == "running"
 
+    def logo_html(self) -> str:
+        """The QiSens logo under the server status (ui/static/qisens_logo.svg or .png when present, inlined), else the
+        name as a word mark."""
+        import base64
+        for name, mime in (("qisens_logo.svg", "image/svg+xml"), ("qisens_logo.png", "image/png")):
+            f = UI_DIR / "static" / name
+            if f.is_file():
+                return (f"<div class='av-logo'><img alt='QiSens' src='data:{mime};base64,"
+                        f"{base64.b64encode(f.read_bytes()).decode()}'></div>")
+        return "<div class='av-logo'><span class='av-logo-word'>QiSens</span><span class='av-logo-sub'>project partner</span></div>"
+
     def server_html(self) -> str:
         return v.server_pill(v.gpu_busy(self.repo_root / ".locks"), self.live_running())
 
@@ -1167,6 +1260,9 @@ class GradioApp:
                             for key, title in PAGES]
                     with gr.Column(elem_classes=["av-side-foot"]):
                         server = gr.HTML(self.server_html())
+                        gr.HTML(self.logo_html() + "<button type='button' class='av-theme-btn' data-theme-toggle "
+                                "aria-label='Switch between light and night mode'><span class='t-night'>&#9790; Night mode"
+                                "</span><span class='t-light'>&#9788; Light mode</span></button>")
                 with gr.Column(elem_id="av-main", scale=1):
                     with gr.Tabs(elem_id="av-pages", selected="new") as pages:
                         # --- New analysis -------------------------------------------------
@@ -1213,6 +1309,8 @@ class GradioApp:
                                                      show_share_button=False, show_download_button=False)
 
                         # --- Results ------------------------------------------------------
+                        # one tab per topic (2026-12-04); a tab is filled when it is opened or when the run changes
+                        # while it is open (res_tab), so a new run builds only what is shown
                         with gr.Tab("Results", id="results"), gr.Column(elem_classes=["av-page"]):
                             with gr.Row(elem_classes=["av-head-row"], equal_height=False):
                                 res_head = gr.HTML(self.results_head(None))
@@ -1224,69 +1322,84 @@ class GradioApp:
                                         refresh = gr.Button("Refresh", variant="secondary",
                                                             elem_classes=["av-fit", "av-picker-btn"])
                                     run_id_box = gr.HTML(self.run_id_html(None))
-                            res_kpis = gr.HTML()
-                            note = gr.HTML()
-                            with gr.Column(elem_classes=["av-card"]) as video_card:
-                                video_head = gr.HTML(self.video_head_html(None))
-                                overlay = gr.Video(label="Overlay video", show_label=False, interactive=False,
-                                                   elem_id="av-overlay", elem_classes=["av-video"],
-                                                   show_download_button=True)
-                            timeline_img = gr.HTML(label="Process timeline", elem_classes=["av-card"])
-                            steps_html = gr.HTML(elem_classes=["av-card"])
-                            with gr.Column(elem_classes=["av-card"]):
-                                gr.HTML(v.section_title("Report", "PDF, JSON and CSV of the run, with every saved "
-                                                        "revision."))
-                                with gr.Row(elem_classes=["av-actions"]):
-                                    exp_btn = gr.Button("Export report", variant="secondary", elem_classes=["av-fit"])
-                                exp_msg = gr.HTML()
-                                exp_files = gr.File(label="Report files", file_count="multiple", interactive=False,
-                                                    visible=False)
-                                with gr.Accordion("Correct phases", open=True, elem_classes=["av-accordion"]):
-                                    gr.HTML("<p class='av-hint'>Move a boundary (time in seconds), recompute the "
-                                            "metrics, then approve: the corrected version is saved as a new revision "
-                                            "and the original stays.</p>")
-                                    corr_df = gr.Dataframe(headers=["After step", "Between", "Time (s)"],
-                                                           datatype=["number", "str", "number"], col_count=(3, "fixed"),
-                                                           interactive=True, elem_classes=["av-plain"])
-                                    corr_note = gr.Textbox(label="Note for the revision", max_lines=1,
-                                                           elem_classes=["av-plain"])
-                                    with gr.Row(elem_classes=["av-actions"]):
-                                        corr_prev = gr.Button("Recompute metrics", variant="secondary",
-                                                              elem_classes=["av-fit"])
-                                        corr_ok = gr.Button("Approve and save revision", variant="primary",
-                                                            elem_classes=["av-fit"])
-                                    corr_msg = gr.HTML()
-                            with gr.Column(elem_classes=["av-card"]):
-                                gr.HTML(v.section_title("Motion metrics per step", "Every value with its coverage, "
-                                                        "the share of frames that had the keypoints it needs."))
-                                with gr.Row():
-                                    step_dd = gr.Dropdown(label="Step", choices=[ALL_STEPS], value=ALL_STEPS,
-                                                          elem_classes=["av-plain", "av-field"], min_width=280,
-                                                          scale=0)
-                                metrics_html = gr.HTML()
-                            bend_img = gr.HTML(elem_classes=["av-card"])
-                            with gr.Column(elem_classes=["av-card"]):
-                                gr.HTML(v.section_title("Movement", "2D: hand reach and the floor map. 3D: the moving "
-                                                        "skeleton with where hands and feet spend time, in metres. "
-                                                        "4D: the scene with the worker and the camera."))
-                                mv_mode = gr.Radio(["2D", "3D", "4D"], value="2D", show_label=False, container=False,
-                                                   elem_classes=["av-seg", "av-mv-mode"])
-                                with gr.Column(elem_classes=["av-mv-panel"]) as mv_p2:
+                            with gr.Tabs(selected="overview", elem_id="av-res-tabs",
+                                         elem_classes=["av-subtabs", "av-res-tabs"]) as res_tabs:
+                                with gr.Tab("Overview", id="overview") as t_overview:
+                                    res_kpis = gr.HTML()
+                                    note = gr.HTML()
+                                    with gr.Column(elem_classes=["av-card"]) as video_card:
+                                        video_head = gr.HTML(self.video_head_html(None))
+                                        overlay = gr.Video(label="Overlay video", show_label=False, interactive=False,
+                                                           elem_id="av-overlay", elem_classes=["av-video"],
+                                                           show_download_button=True)
+                                    timeline_img = gr.HTML(label="Process timeline", elem_classes=["av-card"])
+                                with gr.Tab("Phases", id="phases") as t_phases:
+                                    phases_html = gr.HTML(elem_classes=["av-card"])
+                                    eval_html = gr.HTML(elem_classes=["av-card"], visible=False)
+                                    with gr.Column(elem_classes=["av-card"]):
+                                        gr.HTML(v.section_title("Correct phases", "Move a boundary (time in seconds), "
+                                                                "recompute the metrics, then approve: the corrected version "
+                                                                "is saved as a new revision and the original stays."))
+                                        corr_df = gr.Dataframe(headers=["After step", "Between", "Time (s)"],
+                                                               datatype=["number", "str", "number"], col_count=(3, "fixed"),
+                                                               interactive=True, elem_classes=["av-plain"])
+                                        corr_note = gr.Textbox(label="Note for the revision", max_lines=1,
+                                                               elem_classes=["av-plain"])
+                                        with gr.Row(elem_classes=["av-actions"]):
+                                            corr_prev = gr.Button("Recompute metrics", variant="secondary",
+                                                                  elem_classes=["av-fit"])
+                                            corr_ok = gr.Button("Approve and save revision", variant="primary",
+                                                                elem_classes=["av-fit"])
+                                        corr_msg = gr.HTML()
+                                    cycle_html = gr.HTML(elem_classes=["av-card"])
+                                with gr.Tab("Ergonomics", id="ergonomics") as t_ergo:
+                                    bend_img = gr.HTML(elem_classes=["av-card"])
+                                    with gr.Column(elem_classes=["av-card"]):
+                                        gr.HTML(v.section_title("Hand reach", "Where the hands spend time, per phase."))
                                         with gr.Row():
                                             reach_dd = gr.Dropdown(label="Phase", choices=[ALL_PHASES], value=ALL_PHASES,
                                                                    elem_classes=["av-plain", "av-field"], min_width=280,
                                                                    scale=0)
                                         reach_html = gr.HTML()
-                                        with gr.Accordion("Floor map per shot part (3D body, metres)", open=False,
-                                                          elem_classes=["av-accordion"]) as floor_acc:
+                                    v2_html = gr.HTML(elem_classes=["av-card"])
+                                with gr.Tab("Movement", id="movement") as t_move:
+                                    with gr.Column(elem_classes=["av-card"]):
+                                        gr.HTML(v.section_title("Movement", "2D: the floor map per shot part (3D body, "
+                                                                "metres). 3D: the moving skeleton with where hands and feet "
+                                                                "spend time. 4D: the scene with the worker and the camera."))
+                                        mv_mode = gr.Radio(["2D", "3D", "4D"], value="2D", show_label=False, container=False,
+                                                           elem_classes=["av-seg", "av-mv-mode"])
+                                        with gr.Column(elem_classes=["av-mv-panel"]) as mv_p2:
                                             floor_html = gr.HTML()
-                                with gr.Column(visible=False, elem_classes=["av-mv-panel"]) as mv_p3:
-                                    mv3_html = gr.HTML()
-                                with gr.Column(visible=False, elem_classes=["av-mv-panel"]) as mv_p4:
-                                    mv4_html = gr.HTML()
-                            eval_html = gr.HTML(elem_classes=["av-card"], visible=False)
-                            cycle_html = gr.HTML(elem_classes=["av-card"])
-                            notices_html = gr.HTML(elem_classes=["av-card"])
+                                        with gr.Column(visible=False, elem_classes=["av-mv-panel"]) as mv_p3:
+                                            mv3_html = gr.HTML()
+                                        with gr.Column(visible=False, elem_classes=["av-mv-panel"]) as mv_p4:
+                                            mv4_html = gr.HTML()
+                                    path_html = gr.HTML(elem_classes=["av-card"])
+                                with gr.Tab("Tools (experimental)", id="tools") as t_tools:
+                                    tools_out = gr.HTML(elem_classes=["av-card"])
+                                with gr.Tab("Metrics", id="metrics") as t_metrics:
+                                    with gr.Column(elem_classes=["av-card"]):
+                                        gr.HTML(v.section_title("Motion metrics per step", "Every value with its coverage, "
+                                                                "the share of frames that had the keypoints it needs."))
+                                        metrics_html = gr.HTML()
+                                with gr.Tab("Report", id="report") as t_report:
+                                    with gr.Column(elem_classes=["av-card"]):
+                                        gr.HTML(v.section_title("Report", "PDF, JSON and CSV of the run, with every saved "
+                                                                "revision."))
+                                        with gr.Row(elem_classes=["av-actions"]):
+                                            exp_btn = gr.Button("Export report", variant="secondary",
+                                                                elem_classes=["av-fit"])
+                                        exp_msg = gr.HTML()
+                                        exp_files = gr.File(label="Report files", file_count="multiple",
+                                                            interactive=False, visible=False)
+                                    notices_html = gr.HTML(elem_classes=["av-card"])
+
+                        # --- Suggestions (under Results in the sidebar) ----------------------
+                        with gr.Tab("Suggestions", id="suggestions"), gr.Column(elem_classes=["av-page"]):
+                            gr.HTML(v.page_header("Improvement suggestions", "One card per suggestion of the run chosen on "
+                                                  "Results: the video jumps to its time ranges."))
+                            sugg_html = gr.HTML()
 
                         # --- Runs ---------------------------------------------------------
                         with gr.Tab("Runs", id="runs"), gr.Column(elem_classes=["av-page"]):
@@ -1313,31 +1426,69 @@ class GradioApp:
                                                                                        else [])) for k in keys]
             nav_out = [pages, *navs]
 
-            def results_out_values(run_id):
-                r = self.results(run_id)
-                return [r["head"], r["kpis"], r["note_html"], gr.Column(visible=bool(r["overlay"])),
-                        self.video_head_html(run_id if r["overlay"] else None), r["overlay"],
-                        v.section_title("Process timeline", "When each phase happens in the video ("
-                                        + (self.run_engine(run_id) if run_id else "step engine") + ").")
-                        + (v.img_html(r["timeline"], "Process timeline") if r["timeline"] is not None
-                           else v.note("No steps were stored for this run.")),
-                        r["steps_html"], gr.update(choices=r["steps_choices"], value=ALL_STEPS), r["metrics_html"],
-                        v.section_title("Back bending", "Seconds per trunk angle band and step: green B0, yellow B1, "
-                                        "orange B2, red B3. The angle depends on the camera view.")
-                        + (v.img_html(r["bending"], "Back bending per step") if r["bending"] is not None
-                           else v.note("No back bending values for this run.")),
-                        gr.update(choices=self.reach_choices(run_id) if run_id else [ALL_PHASES], value=ALL_PHASES),
-                        self.reach_html(run_id),
-                        gr.update(value=r["eval_html"], visible=bool(r["eval_html"])), r["baseline_html"], r["notices_html"],
-                        self.run_id_html(run_id)]
-            results_out = [res_head, res_kpis, note, video_card, video_head, overlay, timeline_img, steps_html, step_dd,
-                           metrics_html, bend_img, reach_dd, reach_html, eval_html, cycle_html, notices_html, run_id_box]
+            def timeline_html(run_id, r):
+                return v.section_title("Process timeline", "When each phase happens in the video ("
+                                       + (self.run_engine(run_id) if run_id else "step engine") + ").") \
+                    + (v.img_html(r["timeline"], "Process timeline") if r["timeline"] is not None
+                       else v.note("No steps were stored for this run."))
 
-            def fill_results(run_id):
+            def files_update(files):
+                return gr.update(value=files or None, visible=bool(files))
+
+            res_tab = gr.State("overview")
+            TAB_OUT = {"overview": [res_kpis, note, video_card, video_head, overlay, timeline_img],
+                       "phases": [phases_html, eval_html, corr_df, corr_msg, cycle_html],
+                       "ergonomics": [bend_img, reach_dd, reach_html, v2_html],
+                       "movement": [floor_html, path_html, mv3_html, mv4_html],
+                       "tools": [tools_out], "metrics": [metrics_html],
+                       "report": [exp_msg, exp_files, notices_html]}
+
+            def tab_values(tab, run_id, mode="2D"):
+                """The values of one Results tab for this run (the cached results() and per section builders)."""
+                r = self.results(run_id)
+                if tab == "overview":
+                    return [r["kpis"], r["note_html"], gr.Column(visible=bool(r["overlay"])),
+                            self.video_head_html(run_id if r["overlay"] else None), r["overlay"], timeline_html(run_id, r)]
+                if not run_id:
+                    return ["" if not isinstance(c, gr.Dataframe) else None for c in TAB_OUT[tab]]
+                if tab == "phases":
+                    return [timeline_html(run_id, r) + r["steps_html"], gr.update(value=r["eval_html"], visible=bool(r["eval_html"])),
+                            self.correction_rows(run_id), "", r["baseline_html"] + self.cycle_times_html(run_id)]
+                if tab == "ergonomics":
+                    return [v.section_title("Back bending", "Seconds per trunk angle band and step: green B0, yellow B1, "
+                                            "orange B2, red B3. The angle depends on the camera view.")
+                            + (v.img_html(r["bending"], "Back bending per step") if r["bending"] is not None
+                               else v.note("No back bending values for this run.")),
+                            gr.update(choices=self.reach_choices(run_id), value=ALL_PHASES), self.reach_html(run_id),
+                            self.v2_shares_html(run_id)]
+                if tab == "movement":
+                    return [self.floor_html(run_id), self.movement_path_html(run_id),
+                            self.movement_html(run_id, "3D") if mode == "3D" else gr.skip(),
+                            self.movement_html(run_id, "4D") if mode == "4D" else gr.skip()]
+                if tab == "tools":
+                    return [self.tools_html(run_id)]
+                if tab == "metrics":
+                    return [r["metrics_html"]]
+                return ["", files_update(self.export_files(run_id)), r["notices_html"]]
+
+            def safe_tab(tab, run_id, mode="2D"):
                 try:
-                    return results_out_values(run_id)
+                    return tab_values(tab, run_id, mode)
                 except AvError as e:
-                    return [self.results_head(None), "", v.note(_err_text(e)), *[gr.skip()] * (len(results_out) - 3)]
+                    return [v.note(_err_text(e))] + [gr.skip()] * (len(TAB_OUT[tab]) - 1)
+
+            results_out = [res_head, run_id_box, *[c for t in TAB_OUT for c in TAB_OUT[t]]]
+
+            def fill_results(run_id, tab="overview", mode="2D"):
+                """A new run: the header and the open tab; the other tabs fill when they are opened."""
+                try:
+                    head = [self.results_head(run_id), self.run_id_html(run_id)]
+                except AvError as e:
+                    return [self.results_head(None), v.note(_err_text(e)), *[gr.skip()] * (len(results_out) - 2)]
+                out = []
+                for t, comps in TAB_OUT.items():
+                    out += safe_tab(t, run_id, mode) if t == tab else [gr.skip()] * len(comps)
+                return head + out
 
             def job_values(run_id):
                 html_, active = self.status_html(run_id)
@@ -1364,10 +1515,11 @@ class GradioApp:
                 runs = gr.update(choices=self.run_choices())
                 from .gt_tab import task_choices
                 return [gr.update(choices=self.run_choices(run_id), value=run_id), active, *job_values(active),
-                        self.runs_html(run_id), runs, task_choices(_user(request)), runs, *nav]
+                        self.runs_html(run_id), runs, task_choices(_user(request)), runs,
+                        self.suggestions_html(run_id) if page == "suggestions" else "", *nav]
             on_load.__annotations__["request"] = gr.Request     # a real type, so Gradio passes the request
 
-            def on_poll(job_id, shown):
+            def on_poll(job_id, shown, tab, mode):
                 self.runs.reap()
                 vals = job_values(job_id)
                 if vals[-1].active or not job_id:
@@ -1375,7 +1527,7 @@ class GradioApp:
                 # finished: fill the summary once, stop the timer (TC-APP-07), refresh Results if it shows this run
                 same = shown == job_id
                 return [*vals, gr.update(choices=self.run_choices(shown), value=shown),
-                        *(fill_results(job_id) if same else [gr.skip()] * len(results_out))]
+                        *(fill_results(job_id, tab, mode) if same else [gr.skip()] * len(results_out))]
 
             def on_refresh(run_id):
                 return gr.update(choices=self.run_choices(run_id), value=run_id), \
@@ -1407,20 +1559,27 @@ class GradioApp:
                     return [gr.skip()] * (1 + len(nav_out))
                 return on_open(run_id)
 
-            demo.load(on_load, None, [run_dd, job, *job_out, runs_html, gt_run, gt_task, rate_run, *nav_out])
+            demo.load(on_load, None, [run_dd, job, *job_out, runs_html, gt_run, gt_task, rate_run, sugg_html, *nav_out])
             demo.load(live_load, None, live_out)
             for key, btn in zip(keys, navs):
                 if key == "runs":
                     btn.click(lambda r, a: [self.runs_html(r, a), *goto("runs")], [run_dd, runs_all],
                               [runs_html, *nav_out], show_progress="hidden")
+                elif key == "suggestions":              # the cards of the run chosen on Results, built when opened
+                    btn.click(lambda r: [self.suggestions_html(r), *goto("suggestions")], run_dd, [sugg_html, *nav_out],
+                              show_progress="hidden")
                 elif key == "results":                  # the list refreshes when Results is opened (new output)
                     btn.click(lambda r: [gr.update(choices=self.run_choices(r), value=r), *goto("results")], run_dd,
                               [run_dd, *nav_out], show_progress="hidden")
                 else:
                     btn.click(lambda k=key: goto(k), None, nav_out, show_progress="hidden")
-            run_dd.change(fill_results, run_dd, results_out)
+            run_dd.change(fill_results, [run_dd, res_tab, mv_mode], results_out)
+            for key, tab_c in (("overview", t_overview), ("phases", t_phases), ("ergonomics", t_ergo), ("movement", t_move),
+                               ("tools", t_tools), ("metrics", t_metrics), ("report", t_report)):
+                tab_c.select(lambda r, m, k=key: [k, *safe_tab(k, r, m)], [run_dd, mv_mode], [res_tab, *TAB_OUT[key]],
+                             show_progress="hidden")
             runs_all.change(lambda r, a: self.runs_html(r, a), [run_dd, runs_all], runs_html, show_progress="hidden")
-            job_timer.tick(on_poll, [job, run_dd], [*job_out, run_dd, *results_out], show_progress="hidden")
+            job_timer.tick(on_poll, [job, run_dd, res_tab, mv_mode], [*job_out, run_dd, *results_out], show_progress="hidden")
             server_shown = gr.State(self.server_html())
 
             def on_server(last):
@@ -1435,7 +1594,6 @@ class GradioApp:
             upload.upload(on_upload, [upload, up_src], [video_dd, msg, upload, mode, up_col])
             open_btn.click(on_open, job, [run_dd, *nav_out])
             open_box.input(on_open_box, open_box, [run_dd, *nav_out])
-            step_dd.change(self.metrics_html, [run_dd, step_dd], metrics_html, show_progress="hidden")
             reach_dd.input(self.reach_html, [run_dd, reach_dd], reach_html, show_progress="hidden")
             def on_mv_mode(mode, run_id):
                 """Show one panel; 3D and 4D are filled when shown (their players load data)."""
@@ -1444,19 +1602,6 @@ class GradioApp:
                         self.movement_html(run_id, "4D") if mode == "4D" else gr.skip()]
             mv_mode.change(on_mv_mode, [mv_mode, run_dd], [mv_p2, mv_p3, mv_p4, mv3_html, mv4_html], show_progress="hidden")
 
-            def on_mv_run(run_id, mode):
-                """A new run: 2D is always filled; 3D and 4D only when their tab shows (players load data). A hidden
-                panel is left as it is (it is filled again when shown): clearing it raced with a switch to 3D or 4D
-                made while this ran, and wiped the player just shown."""
-                return [gr.Accordion(open=False), "",          # the floor maps load when their section is opened
-                        self.movement_html(run_id, "3D") if mode == "3D" else gr.skip(),
-                        self.movement_html(run_id, "4D") if mode == "4D" else gr.skip()]
-            run_dd.change(on_mv_run, [run_dd, mv_mode], [floor_acc, floor_html, mv3_html, mv4_html], show_progress="hidden")
-            floor_acc.expand(lambda r: self.floor_html(r), run_dd, floor_html, show_progress="hidden")
-            def files_update(files):
-                return gr.update(value=files or None, visible=bool(files))
-            run_dd.change(lambda r: [self.correction_rows(r), "", "", files_update(self.export_files(r))], run_dd,
-                          [corr_df, corr_msg, exp_msg, exp_files], show_progress="hidden")
             corr_prev.click(self.correction_preview, [run_dd, corr_df], corr_msg)
             def on_approve(run_id, rows, note_text, request):
                 msg_, files = self.correction_approve(run_id, rows, note_text, _user(request))

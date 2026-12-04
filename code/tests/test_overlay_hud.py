@@ -195,6 +195,16 @@ assert.strictEqual(avSyncTime(12.5, 0, 2.5, 0.1), 10.0);            // overlay s
 assert.strictEqual(avSyncTime(1.0, 0.3, 2.5, 0.1), 0);              // before the overlay: its start
 assert.strictEqual(avSyncTime(5, 5.09), null);                      // default tolerance 0.1 s
 assert.strictEqual(avClock(125.9), "2:05");
+// playing: small drift -> playback rate, no seek; large drift -> seek, at most once per 300 ms; paused -> exact
+let a = avSyncAction(10.0, 9.8, 0, true, 5000);
+assert.strictEqual(a.seek, null); assert.ok(a.rate > 1 && a.rate <= 1.25);
+a = avSyncAction(10.0, 10.4, 0, true, 5000);
+assert.strictEqual(a.seek, null); assert.ok(a.rate < 1 && a.rate >= 0.75);
+assert.deepStrictEqual(avSyncAction(10.0, 10.02, 0, true, 5000), {seek: null, rate: 1});
+assert.deepStrictEqual(avSyncAction(10.0, 7.0, 0, true, 5000), {seek: 10.0, rate: 1});
+assert.deepStrictEqual(avSyncAction(10.0, 7.0, 0, true, 100), {seek: null, rate: 1});
+assert.deepStrictEqual(avSyncAction(12.5, 9.0, 2.5, false, 0), {seek: 10.0, rate: 1});
+assert.deepStrictEqual(avSyncAction(12.5, 10.01, 2.5, false, 0), {seek: null, rate: 1});
 console.log("ok");
 """
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)

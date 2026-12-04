@@ -60,9 +60,44 @@
     },
   };
 
+  // --- filter tables (tool use, metrics): search box and selects above a scroll box ----------------------------
+  const runFilter = (box) => {
+    const qEl = box.querySelector("[data-f='q']");
+    const q = qEl ? qEl.value.trim().toLowerCase() : "";
+    const sels = Array.from(box.querySelectorAll("select[data-f]"));
+    let shown = 0, total = 0;
+    box.querySelectorAll("tbody tr").forEach((tr) => {
+      total++;
+      let ok = !q || tr.textContent.toLowerCase().includes(q);
+      for (const s of sels) if (ok && s.value && tr.dataset[s.dataset.f] !== s.value) ok = false;
+      tr.style.display = ok ? "" : "none";
+      if (ok) shown++;
+    });
+    const c = box.querySelector(".av-filter-count");
+    if (c) c.textContent = shown + " of " + total + " " + (box.dataset.noun || "rows");
+  };
+  for (const kind of ["input", "change"]) {
+    document.addEventListener(kind, (ev) => {
+      const box = ev.target.closest && ev.target.closest(".av-filter");
+      if (box && ev.target.matches("[data-f]")) runFilter(box);
+    });
+  }
+
+  // --- light and night mode (sidebar foot); the choice is kept per browser when storage is allowed ----------
+  const setTheme = (t) => document.documentElement.classList.toggle("av-dark", t === "dark");
+  try { setTheme(localStorage.getItem("av-theme") || "light"); } catch (e) { setTheme("light"); }
+  document.addEventListener("click", (ev) => {
+    if (!ev.target.closest || !ev.target.closest("[data-theme-toggle]")) return;
+    const t = document.documentElement.classList.contains("av-dark") ? "light" : "dark";
+    setTheme(t);
+    try { localStorage.setItem("av-theme", t); } catch (e) { /* private window or blocked storage: this page only */ }
+  });
+
   // --- comparison mode (Results, Overlay video card) ------------------------------------
-  // Raw footage (the run's constant frame rate video) left and the overlay right,
-  // fullscreen, one control bar; the overlay follows the raw video within 0.1 s.
+  // Raw footage (the run's constant frame rate video, a fast start copy when there is one) left and the overlay right,
+  // fullscreen, one control bar. Both players are made only when the mode opens. While playing, the overlay follows the
+  // raw video by its playback rate for a drift under 1 s and seeks only above that, at most about 3 times a second
+  // (avSyncAction, checked 4 times a second); paused, it is put on the exact time.
   // The normal player and its own fullscreen button are not touched.
   /*COMPARE_SYNC*/
   const openCompare = (rawSrc, offset) => {
@@ -85,10 +120,12 @@
     const lead = box.querySelector(".av-cmp-lead"), follow = box.querySelector(".av-cmp-follow");
     const play = box.querySelector(".av-cmp-play"), seek = box.querySelector(".av-cmp-seek");
     const clock = box.querySelector(".av-cmp-time");
-    let raf = 0, dragging = false;
+    let raf = 0, timer = 0, dragging = false, lastSeek = -1e9;
     const sync = () => {
-      const t = avSyncTime(lead.currentTime, follow.currentTime, offset, 0.1);
-      if (t !== null && !follow.seeking) follow.currentTime = t;
+      if (follow.seeking || !follow.readyState) return;
+      const a = avSyncAction(lead.currentTime, follow.currentTime, offset, !lead.paused, performance.now() - lastSeek);
+      if (a.seek !== null) { follow.currentTime = a.seek; lastSeek = performance.now(); }
+      if (follow.playbackRate !== a.rate) follow.playbackRate = a.rate;
     };
     const show = () => {
       const t = Math.max(0, lead.currentTime - offset), d = follow.duration || 0;
@@ -96,19 +133,28 @@
       clock.textContent = avClock(t) + " / " + avClock(d);
       play.textContent = lead.paused ? "Play" : "Pause";
     };
-    const loop = () => { sync(); show(); raf = lead.paused ? 0 : requestAnimationFrame(loop); };
-    lead.addEventListener("play", () => { sync(); follow.play().catch(() => {}); if (!raf) raf = requestAnimationFrame(loop); show(); });
-    lead.addEventListener("pause", () => { follow.pause(); sync(); show(); });
+    const loop = () => { show(); raf = lead.paused ? 0 : requestAnimationFrame(loop); };
+    lead.addEventListener("play", () => {
+      sync(); follow.play().catch(() => {});
+      if (!raf) raf = requestAnimationFrame(loop);
+      if (!timer) timer = setInterval(sync, 250);
+      show();
+    });
+    lead.addEventListener("pause", () => {
+      if (timer) { clearInterval(timer); timer = 0; }
+      follow.pause(); sync(); show();
+    });
     lead.addEventListener("seeked", () => { sync(); show(); });
-    lead.addEventListener("timeupdate", () => { sync(); show(); });
+    lead.addEventListener("timeupdate", show);
     follow.addEventListener("loadedmetadata", () => { seek.max = follow.duration || 0; show(); });
     play.addEventListener("click", () => { if (lead.paused) lead.play().catch(() => {}); else lead.pause(); });
     seek.addEventListener("input", () => { dragging = true; lead.currentTime = parseFloat(seek.value) + offset; });
     seek.addEventListener("change", () => { dragging = false; sync(); });
-    const close = () => {
+  const close = () => {
       document.removeEventListener("fullscreenchange", onFs);
       document.removeEventListener("keydown", onKey, true);
       if (raf) cancelAnimationFrame(raf);
+      if (timer) clearInterval(timer);
       for (const v of [lead, follow]) { v.pause(); v.removeAttribute("src"); v.load(); }
       if (document.fullscreenElement === box) document.exitFullscreen().catch(() => {});
       box.remove();

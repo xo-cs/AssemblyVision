@@ -22,6 +22,7 @@ data for two measurements.
 | The method works on other railway video, untuned | 13 of 14 public clips (92.86 %, chance 16.7 %); joined video 89.69 % | holds on a small public set |
 | The pre chosen setting was not the best one | pre chosen Z1 83.14, default Z2 93.20 chosen after both were seen | disclosed (section 2.5) |
 | The 10 company measurements are validated | 3 meet their target (#3, #5, #6 in part), 5 miss, 2 not scored | partly; see section 5 |
+| v2 of #7 to #10 on held out labels (after the tag measurements-v2-freeze) | gaze 0.889 meets; two hands 0.63; tool events 0 of 6 marks matched | gaze met; two hands and tool events missed (tools experimental) |
 
 ## 2. Segmentation
 
@@ -180,6 +181,32 @@ methods for #7 to #10 get their own section once they are scored on held out lab
   and fast idle motion as work; a hand state model would close the gap.
 - **#10 gaze direction:** the head keypoints (nose, eyes, ears) are too crude to tell where a worker looks, especially in a
   handheld view; a head pose or gaze model is needed.
+
+### 5.1 Measurements v2 of #7 to #10 (held out labels)
+
+The four measurements that missed in v1 got new methods (experiments/w13-measurements-v2/rule.md, written before any v2
+code): an open vocabulary detector (OWLv2, with the editable tool list code/configs/tool_vocab.toml) and holding rules for
+#7 and #8; the local Qwen3 VL with a worker crop, the full frame and an upscaled head and hands crop for #9 and #10. The
+settings were tuned on the first labels (the dev set, two dev scores of three allowed) and frozen with the git tag
+**measurements-v2-freeze** (ea3aaa1) before the held out labels existed. The held out labels (Frames v2: 30 new frames,
+none of the earlier ones; Events v2: a new 2 minute clip chosen by a fixed rule) were made by one annotator (Khurshid)
+after the tag. Targets and the 1 s event tolerance are unchanged.
+
+| # | measurement | v1 (dev labels) | v2, held out labels (the reported result) | target | verdict |
+| --- | --- | --- | --- | --- | --- |
+| 7 | tool pickup time | recall 0.0 (1 mark, 0 system events) | 4 marks, 23 system events, 0 matched: recall 0.0, precision 0.0 | recall and precision at least 0.70 | misses |
+| 8 | object placement time | recall 0.0 (10 marks, 0 system events) | 2 marks, 7 system events, 0 matched: recall 0.0, precision 0.0 | recall and precision at least 0.70 | misses |
+| 9 | two hand cooperation | 0.72 | agreement **0.63** (27 labels) | at least 75 % | misses |
+| 10 | gaze direction | 0.348 | agreement **0.889** (27 labels) | at least 70 % | **meets** |
+
+Seen during development (dev labels, not the reported result): dev score 1, #9 0.815 and #10 0.667; dev score 2, #10
+0.708 with the head and hands crop (chosen) against 0.667 without.
+
+**Reading.** Gaze now meets its target on unseen frames (0.348 in v1). Two hand cooperation fell from 0.815 on the dev
+frames to 0.63 on the held out frames, so its dev result was optimistic, and it misses. The tool events stay
+**experimental**: the detector names a tool in nearly every frame (OWLv2 labelled "wrench" about 3 times per frame in the
+dev clip), and none of the 30 system events in the held out clip fell within 1 s of the 6 marks. The app and the PDF mark
+them as experimental. Limits: one annotator, one video, 27 frames (one frame is about 4 points) and 6 event marks.
 
 ## 6. Limits
 

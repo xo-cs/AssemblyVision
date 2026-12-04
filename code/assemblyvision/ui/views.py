@@ -410,3 +410,52 @@ def server_pill(busy: dict[int, bool], live_on: bool = False) -> str:
     return (f"<div class='av-server'><span class='av-dot av-dot-{server_dot(busy)}'></span>"
             f"<span>QiSens server, {esc(parts)}</span>"
             f"<span class='av-live-flag{' on' if live_on else ''}' hidden></span></div>")
+
+
+def clip_player(src: str | None, offset: float, ranges: list, max_h: int = 440) -> str:
+    """A video player with one button per time range (run seconds); a button jumps the player above it to the range and
+    plays it (app.js, [data-seek] inside .av-rate). offset: the run time of the video's first frame. Used by the Ratings
+    page, the Suggestions page and the tool use table."""
+    if not src:
+        return "<p class='av-quiet'>The video of this run is not available.</p>"
+    first = ranges[0][0] if ranges else 0.0
+    url = esc(f"{src}#t={max(0.0, first - offset):.2f}")
+    out = (f"<video controls preload='metadata' controlslist='nodownload noplaybackrate' disablepictureinpicture "
+           f"oncontextmenu='return false' style='width:100%;max-height:{max_h}px;background:#000' src='{url}'></video>")
+    if len(ranges) > 1:
+        out += "<div class='av-rate-ranges'>" + "".join(
+            f"<button class='av-range-btn' data-seek='{max(0.0, a - offset):.2f}'>Range {k + 1} ({clock(a)} to {clock(b)})</button>"
+            for k, (a, b) in enumerate(ranges)) + "</div>"
+    elif ranges:
+        a, b = ranges[0]
+        out += f"<p class='av-hint'>Clip {clock(a)} to {clock(b)}.</p>"
+    return out
+
+
+def filter_table(head: list[str], rows: list[list], attrs: list[dict], filters: list[tuple[str, str, list[str]]],
+                 noun: str, num: set[int] | None = None, raw: set[int] | None = None, search: bool = False,
+                 extra: str = "", empty: str = "Nothing to show.") -> str:
+    """A table in a bordered box of fixed height with its own scroll and a sticky header, with a bar above it: a search
+    box (search), one select per filter (key, label, options; a row matches when its data-<key> equals the choice) and
+    a count line. Filtering runs in the browser (app.js, .av-filter). attrs: per row {key: value} for data attributes."""
+    if not rows:
+        return note(empty)
+    num, raw = num or set(), raw or set()
+    bar = []
+    if search:
+        bar.append("<input class='av-filter-search' type='search' placeholder='Search' aria-label='Search' data-f='q'>")
+    for key, label, options in filters:
+        opts = "".join(f"<option value='{esc(o)}'>{esc(o)}</option>" for o in options)
+        bar.append(f"<label class='av-filter-sel'>{esc(label)} <select data-f='{esc(key)}'><option value=''>All</option>"
+                   f"{opts}</select></label>")
+    th = "".join(f"<th class='{'av-num' if i in num else ''}'>{esc(h)}</th>" for i, h in enumerate(head))
+    body = []
+    for r, at in zip(rows, attrs):
+        da = "".join(f" data-{esc(k)}='{esc(str(val))}'" for k, val in at.items())
+        tds = "".join(f"<td class='{'av-num' if i in num else ''}'>{c if i in raw else esc(c)}</td>" for i, c in enumerate(r))
+        body.append(f"<tr{da}>{tds}</tr>")
+    n = len(rows)
+    return (f"<div class='av-filter' data-noun='{esc(noun)}'><div class='av-filter-bar'>{''.join(bar)}"
+            f"<span class='av-filter-count'>{n} of {n} {esc(noun)}</span>{extra}</div>"
+            f"<div class='av-table-wrap av-scroll av-box'><table class='av-table'><thead><tr>{th}</tr></thead>"
+            f"<tbody>{''.join(body)}</tbody></table></div></div>")

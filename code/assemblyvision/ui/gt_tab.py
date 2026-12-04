@@ -8,7 +8,6 @@ page in the sidebar is not the only guard.
 """
 from __future__ import annotations
 
-import html
 
 import numpy as np
 
@@ -278,19 +277,7 @@ def build_ratings_tab(app, gr):
         old = next((r for r in done if int(r["item"]) == i), {})
         from ..output.extras import plain_evidence
         ranges = ", ".join(f"{a:.0f} to {b:.0f} s" for a, b in s["time_ranges"])
-        off, t0 = st["offset"], s["time_ranges"][0][0]
-        player = "<p class='av-quiet'>The video of this run is not available.</p>"
-        if st["video"]:                                # the run's overlay (or source) video, streamed with range requests
-            src = html.escape(f"{st['video']}#t={max(0.0, t0 - off):.2f}", quote=True)
-            player = (f"<video controls preload='metadata' controlslist='nodownload noplaybackrate' disablepictureinpicture "
-                      f"oncontextmenu='return false' style='width:100%;max-height:440px;background:#000' src='{src}'></video>")
-            if len(s["time_ranges"]) > 1:
-                player += "<div class='av-rate-ranges'>" + "".join(
-                    f"<button class='av-range-btn' data-seek='{max(0.0, a - off):.2f}'>Range {k + 1} ({v.clock(a)} to {v.clock(b)})</button>"
-                    for k, (a, b) in enumerate(s["time_ranges"])) + "</div>"
-            else:
-                a, b = s["time_ranges"][0]
-                player += f"<p class='av-hint'>Clip {v.clock(a)} to {v.clock(b)}.</p>"
+        player = v.clip_player(st["video"], st["offset"], s["time_ranges"])
         body_html = (f"<div class='av-rate'><p><b>Suggestion {i + 1} of {len(st['items'])}</b> &middot; {len(done)} rated</p>"
                      f"{player}<p><b>{v.esc(s['phase'])}</b>, cycle {s['cycle']}: {v.esc(s['suggestion'])}</p>"
                      f"<p>{v.esc(plain_evidence(s))}</p>"
