@@ -176,6 +176,22 @@ class TextGZip:
             await self.app(scope, receive, send)
 
 
+def _trim_png(data: bytes, pad: int = 6) -> bytes:
+    """The PNG without its fully transparent margins (in memory; the file is not changed), so a logo fills its width."""
+    import cv2
+    import numpy as np
+    im = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    if im is None or im.ndim != 3 or im.shape[2] != 4:
+        return data
+    ys, xs = np.nonzero(im[:, :, 3] > 8)
+    if not len(xs):
+        return data
+    y0, y1 = max(0, ys.min() - pad), min(im.shape[0], ys.max() + 1 + pad)
+    x0, x1 = max(0, xs.min() - pad), min(im.shape[1], xs.max() + 1 + pad)
+    ok, buf = cv2.imencode(".png", im[y0:y1, x0:x1])
+    return buf.tobytes() if ok else data
+
+
 def merge_hands(events: list[dict]) -> list[dict]:
     """Tool events with the left and right hand at the same second (same event and object) as one row."""
     groups: dict[tuple, list[dict]] = {}
@@ -1188,8 +1204,11 @@ class GradioApp:
         for name, mime in (("qisens_logo.svg", "image/svg+xml"), ("qisens_logo.png", "image/png")):
             f = UI_DIR / "static" / name
             if f.is_file():
+                data = f.read_bytes()
+                if mime == "image/png":
+                    data = _trim_png(data)
                 return (f"<div class='av-logo'><img alt='QiSens' src='data:{mime};base64,"
-                        f"{base64.b64encode(f.read_bytes()).decode()}'></div>")
+                        f"{base64.b64encode(data).decode()}'></div>")
         return "<div class='av-logo'><span class='av-logo-word'>QiSens</span><span class='av-logo-sub'>project partner</span></div>"
 
     def server_html(self) -> str:

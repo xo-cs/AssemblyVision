@@ -486,9 +486,8 @@ img.av-chart { width: 100%; height: auto; display: block; }
 .av-sugg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 16px; }
 .av-sugg-text { font-size: 15px; margin: 4px 0 10px 0; }
 .av-sugg-detail { font-size: 12px !important; color: var(--av-grey) !important; }
-.av-logo { margin: 12px 0 8px 0; padding: 10px 12px; border: 1px solid var(--av-line); border-radius: var(--av-radius-s);
-  text-align: center; background: #fff; }
-.av-logo img { max-width: 100%; max-height: 44px; }
+.av-logo { margin: 22px 0 14px 0; padding: 0; border: none; background: transparent; text-align: center; }
+.av-logo img { display: block; width: calc(var(--av-side-w) * 0.85); max-width: 100%; height: auto; max-height: none; margin: 0 auto; }
 .av-logo .av-logo-word { font-weight: 800; letter-spacing: 0.04em; font-size: 18px; color: var(--av-ink); }
 .av-logo .av-logo-sub { display: block; font-size: 11px; color: var(--av-grey); }
 .av-theme-btn { width: 100%; margin-top: 8px; border: 1px solid var(--av-line-strong); border-radius: 999px; background: #fff;
@@ -511,3 +510,6 @@ html.av-dark .av-theme-btn .t-night { display: none !important; }
 .av-tools-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .av-tools-grid .av-tools-player { position: sticky; top: 56px; }
 @media (max-width: 1100px) { .av-tools-grid { grid-template-columns: minmax(0, 1fr); } }
+/* night mode: the logo keeps its colours on a soft light rounded patch (the img is inverted twice, so this background
+   shows as set), no border */
+html.av-dark .av-logo img { background: #f3f3f1; border-radius: 12px; padding: 8px 10px; box-sizing: border-box; }
