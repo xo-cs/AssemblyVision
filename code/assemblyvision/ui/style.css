@@ -522,3 +522,7 @@ html.av-dark .av-logo.av-logo-two .av-logo-dark { display: block !important; }
 .av-pdf-page img { display: block; width: 100%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
 .av-pdf-page figcaption { text-align: center; font-size: 12px; color: var(--av-grey); margin-top: 6px; }
 .av-dl-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 4px 0; }
+/* Live: the browser offers no camera (app.js markBlocked) */
+.lv-cam-blocked { background: var(--av-fill); color: var(--av-ink-2); border-radius: var(--av-radius-s); padding: 12px 14px;
+  font-size: 13px; line-height: 1.45; margin-top: 8px; word-break: break-word; }
+.lv-cam-blocked[hidden] { display: none; }

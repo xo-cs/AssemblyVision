@@ -2,8 +2,8 @@
 switch. Every frame gets the trunk band timers, time bent, idle time, both
 hands and lifts (only while the knees are seen); cycle counting with the
 workbench zones is switched on in its own section. Controls in one row: Start
-live, Stop, Save recording, Model for analysis, Analyse recording and the
-planned Improvement suggestions. The overlay is the one big picture; the
+live, Stop, Save recording, Model for analysis and Analyse recording (a batch run;
+its improvement suggestions then show on the Suggestions page). The overlay is the one big picture; the
 webcam input stays as a small Camera source tile, since Gradio needs a visible
 webcam component to capture frames. Start live also starts the webcam stream
 and Stop ends it (app.js, window.avCam); Clear empties the page again.
@@ -319,6 +319,11 @@ def panel_update(p: dict | None, shown: dict, port: int = 7860) -> tuple[str | N
     return (None if shown.get("panel") == panel else panel, None if shown.get("log") == log else log, new)
 
 
+# shown in the Camera source box when the browser offers no camera (app.js: not a secure context, or no mediaDevices)
+CAMERA_BLOCKED = ("The camera needs HTTPS or localhost. Open the app through the SSH tunnel (http://127.0.0.1:7860) or "
+                  "allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure.")
+
+
 def save_label(on: bool) -> str:
     return f"Save recording: {'on' if on else 'off'}"
 
@@ -344,7 +349,7 @@ def build_live_tab(app, gr, job, job_timer, server=None):
             gr.HTML(v.section_title("Controls", "Start live, then press the record button under the Camera source "
                                     "picture. Click a person on the overlay to follow them."))
             with gr.Row(elem_classes=["av-actions", "lv-actions"]):
-                start = gr.Button("Start live", variant="primary", elem_classes=["av-fit"])
+                start = gr.Button("Start live", variant="primary", elem_id="lv-start", elem_classes=["av-fit"])
                 stop = gr.Button("Stop", variant="secondary", elem_classes=["av-fit"])
                 save = gr.Checkbox(False, label=save_label(False), container=False,
                                    elem_classes=["av-switch", "av-fit"])
@@ -357,13 +362,12 @@ def build_live_tab(app, gr, job, job_timer, server=None):
                 has_rec = bool(live.last_summary and live.last_summary.get("recording"))
                 analyse = gr.Button("Analyse recording", variant="secondary", interactive=has_rec,
                                     elem_classes=["av-fit"])
-                gr.Button("Improvement suggestions", variant="secondary", interactive=False,
-                          elem_classes=["av-fit"])
             gr.HTML("<div class='av-hint' style='margin-top:0'>Analyse recording needs a session stopped with "
-                    "Save recording on. Improvement suggestions: local VLM, planned Week 11.</div>")
+                    "Save recording on. It starts a batch run (progress on New analysis); when that is done, the "
+                    "results are on Results and the improvement suggestions on the Suggestions page.</div>")
             msg = gr.HTML()
         with gr.Column(elem_classes=["av-card", "lv-cam"], scale=0, min_width=240):
-            gr.HTML(v.section_title("Camera source"))
+            gr.HTML(v.section_title("Camera source") + "<div class='lv-cam-blocked' hidden>" + CAMERA_BLOCKED + "</div>")
             cam = gr.Image(sources=["webcam"], streaming=True, type="numpy", label="Camera source",
                            show_label=False, elem_id="lv-camera", webcam_options=gr.WebcamOptions(mirror=False, constraints={
                                "video": {"width": {"ideal": 640}, "height": {"ideal": 480}}}))

@@ -36,15 +36,33 @@
     return "closed";
   };
   const liveRunning = () => !!document.querySelector('[data-live-status="running"]');
+  // No camera at all: the page is not a secure context (HTTPS or localhost) or the browser has no mediaDevices.
+  // Then Gradio's webcam can only raise image.no_webcam_support, so it is never clicked: the Camera source box shows
+  // one grey notice instead of the widget, and Start live is disabled. Checked again as the Live page is rendered.
+  const camBlocked = () => !window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia;
+  const markBlocked = () => {
+    if (!camBlocked()) return;
+    const c = cam();
+    const note = document.querySelector(".lv-cam .lv-cam-blocked");
+    if (note) note.hidden = false;
+    if (c) c.style.display = "none";
+    const b = document.querySelector("#lv-start");
+    const btn = b && (b.tagName === "BUTTON" ? b : b.querySelector("button"));
+    if (btn && !btn.disabled) { btn.disabled = true; btn.title = "No camera available in this browser"; }
+  };
+  markBlocked();
+  setInterval(markBlocked, 1000);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   window.avCam = {
     // ask for the camera at once on the Start click (the browser may show its permission prompt)
     access() {
+      if (camBlocked()) return;
       const grant = cam()?.querySelector('[title="grant webcam access"]');
       if (grant) (grant.firstElementChild || grant).click();
     },
     // after the session started on the server: wait for the camera, then start sending frames
     async recordIfLive() {
+      if (camBlocked()) return;
       for (let i = 0; i < 300 && !document.querySelector("[data-live-status]"); i++) await sleep(100);
       if (!liveRunning()) return;
       for (let i = 0; i < 600; i++) {                        // up to 60 s for the permission prompt
