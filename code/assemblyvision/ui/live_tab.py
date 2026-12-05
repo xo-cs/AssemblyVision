@@ -319,6 +319,17 @@ def panel_update(p: dict | None, shown: dict, port: int = 7860) -> tuple[str | N
     return (None if shown.get("panel") == panel else panel, None if shown.get("log") == log else log, new)
 
 
+HINT = "Live analysis runs while the camera is on. Turn on Save recording to analyse the session afterwards."
+
+
+def rec_buttons(gr, live, save_on: bool) -> list:
+    """Analyse recording and Improvement suggestions: shown only with Save recording on and after a session that was
+    stopped with a recording."""
+    s = live.last_summary
+    show = bool(save_on and s and s.get("recording") and (live.session is None or live.session.status != "running"))
+    return [gr.Button(visible=show, interactive=show), gr.Button(visible=show, interactive=show)]
+
+
 # shown in the Camera source box when the browser offers no camera (app.js: not a secure context, or no mediaDevices)
 CAMERA_BLOCKED = ("The camera needs HTTPS or localhost. Open the app through the SSH tunnel (http://127.0.0.1:7860) or "
                   "allow this address in chrome://flags/#unsafely-treat-insecure-origin-as-secure.")
@@ -344,37 +355,31 @@ def build_live_tab(app, gr, job, job_timer, server=None):
     live_running = live.session is not None and live.session.status == "running"
     gr.HTML(v.page_header("Live", "Pose analysis of a camera on your computer, about 10 frames per second. "
                           "The pose model runs on GPU1."))
-    with gr.Row(elem_classes=["lv-top"], equal_height=False):
-        with gr.Column(elem_classes=["av-card", "lv-controls"], scale=1):
-            gr.HTML(v.section_title("Controls", "Start live, then press the record button under the Camera source "
-                                    "picture. Click a person on the overlay to follow them."))
-            with gr.Row(elem_classes=["av-actions", "lv-actions"]):
-                start = gr.Button("Start live", variant="primary", elem_id="lv-start", elem_classes=["av-fit"])
-                stop = gr.Button("Stop", variant="secondary", elem_classes=["av-fit"])
-                save = gr.Checkbox(False, label=save_label(False), container=False,
-                                   elem_classes=["av-switch", "av-fit"])
-                clear = gr.Button("Clear", variant="secondary", elem_id="lv-clear", elem_classes=["av-fit"],
-                                  interactive=not live_running)
-                gr.HTML("<div class='av-field-label lv-inline-label'>Model for analysis</div>",
-                        elem_classes=["av-fit"])
-                variant = gr.Radio(list(VARIANTS), value=app.cfg["pose"]["variant"], label="Model for analysis",
-                                   show_label=False, container=False, elem_classes=["av-seg", "av-fit"])
-                has_rec = bool(live.last_summary and live.last_summary.get("recording"))
-                analyse = gr.Button("Analyse recording", variant="secondary", interactive=has_rec,
-                                    elem_classes=["av-fit"])
-            gr.HTML("<div class='av-hint' style='margin-top:0'>Analyse recording needs a session stopped with "
-                    "Save recording on. It starts a batch run (progress on New analysis); when that is done, the "
-                    "results are on Results and the improvement suggestions on the Suggestions page.</div>")
-            msg = gr.HTML()
-        with gr.Column(elem_classes=["av-card", "lv-cam"], scale=0, min_width=240):
-            gr.HTML(v.section_title("Camera source") + "<div class='lv-cam-blocked' hidden>" + CAMERA_BLOCKED + "</div>")
+    with gr.Column(elem_classes=["av-card", "lv-controls"]):
+        with gr.Row(elem_classes=["av-actions", "lv-actions"]):
+            start = gr.Button("Start live", variant="primary", elem_id="lv-start", elem_classes=["av-fit"])
+            stop = gr.Button("Stop", variant="secondary", elem_id="lv-stop", elem_classes=["av-fit"])
+            save = gr.Checkbox(False, label=save_label(False), container=False, elem_classes=["av-switch", "av-fit"])
+            clear = gr.Button("Clear", variant="secondary", elem_id="lv-clear", elem_classes=["av-fit"],
+                              interactive=not live_running)
+            gr.HTML("<div class='av-field-label lv-inline-label'>Model for analysis</div>", elem_classes=["av-fit"])
+            variant = gr.Radio(list(VARIANTS), value=app.cfg["pose"]["variant"], label="Model for analysis",
+                               show_label=False, container=False, elem_classes=["av-seg", "av-fit"])
+            # only with Save recording on and after a session stopped with a recording (rec_buttons)
+            analyse = gr.Button("Analyse recording", variant="secondary", visible=False, elem_classes=["av-fit"])
+            sugg = gr.Button("Improvement suggestions", variant="secondary", visible=False, elem_classes=["av-fit"])
+        gr.HTML("<div class='av-hint' style='margin-top:0'>" + HINT + "</div>")
+        msg = gr.HTML()
+    with gr.Row(elem_classes=["lv-main"], equal_height=False):
+        with gr.Column(elem_classes=["av-card", "lv-overlay"], scale=4):
+            gr.HTML(v.section_title("Live overlay", "Click a person to follow them."))
+            overlay = live_image(gr, label="Live overlay", show_label=False, interactive=False, type="numpy",
+                                 show_download_button=False, show_fullscreen_button=True)
+        with gr.Column(elem_classes=["av-card", "lv-cam"], scale=1, min_width=220):
+            gr.HTML(v.section_title("Camera preview") + "<div class='lv-cam-blocked' hidden>" + CAMERA_BLOCKED + "</div>")
             cam = gr.Image(sources=["webcam"], streaming=True, type="numpy", label="Camera source",
                            show_label=False, elem_id="lv-camera", webcam_options=gr.WebcamOptions(mirror=False, constraints={
                                "video": {"width": {"ideal": 640}, "height": {"ideal": 480}}}))
-    with gr.Column(elem_classes=["av-card", "lv-overlay"]):
-        gr.HTML(v.section_title("Live overlay", "Click a person to follow them."))
-        overlay = live_image(gr, label="Live overlay", show_label=False, interactive=False, type="numpy",
-                             show_download_button=False, show_fullscreen_button=True)
     panel = gr.HTML(panel_html(None))
     with gr.Row(equal_height=False, elem_classes=["lv-extra"]):
         with gr.Column(scale=1):
@@ -415,21 +420,35 @@ def build_live_tab(app, gr, job, job_timer, server=None):
             sid = live.start(COMBINED, rec, (x1, x2), bool(cyc))
         except AvError as e:
             return v.note(f"{e.code}: {e.text}"), gr.Timer(active=False), panel_html(live.panel()), gr.skip(), \
-                gr.skip(), gr.skip(), {}, *[gr.skip()] * len(srv)
+                gr.skip(), gr.skip(), gr.skip(), {}, *[gr.skip()] * len(srv)
         rec_txt = " Recording to disk." if rec else ""
         return (note(f"Session {sid} started.{rec_txt} The camera starts sending frames (allow camera access if "
                      "the browser asks)."), gr.Timer(active=True), panel_html(live.panel()), "",
-                gr.Button(interactive=False), gr.Button(interactive=False), {}, *srv_val())
+                *rec_buttons(gr, live, False), gr.Button(interactive=False), {}, *srv_val())
 
-    def on_stop():
+    def on_stop(rec):
         s = live.stop()
         p = live.panel()
         last = live.stopped_overlay()
         return (note("Stopped." if s else "No session was running."), gr.Timer(active=False), panel_html(p),
-                log_html(p), summary_html(s), gr.Button(interactive=bool(s and s.get("recording"))),
+                log_html(p), summary_html(s), *rec_buttons(gr, live, rec),
                 gr.Button(interactive=True), gr.skip() if last is None else last, {}, *srv_val())
 
-    def on_tick(seen):
+    def on_sugg():
+        """The improvement suggestions of the recording: those of its analysed run, on the Suggestions page."""
+        run_id = getattr(live, "analysed_run", None)
+        if not run_id:
+            return v.note("Press Analyse recording first; the suggestions come from that analysis.")
+        try:
+            done = app._finished(run_id)
+        except (AvError, OSError, KeyError):
+            done = False
+        if not done:
+            return note(f"The analysis {run_id} is still running (progress on New analysis); the suggestions follow.")
+        return (f"<span class='av-hint'><a href='?view=suggestions&amp;run={v.esc(run_id)}'>Open the improvement "
+                f"suggestions of {v.esc(run_id)}</a></span>")
+
+    def on_tick(seen, rec):
         p = live.panel()
         running = p is not None and p["status"] == "running"
         panel_, log_, seen = panel_update(p, seen or {}, app.port)
@@ -437,17 +456,17 @@ def build_live_tab(app, gr, job, job_timer, server=None):
         if not running:                       # stopped by itself (idle or max time)
             s = live.last_summary
             last = live.stopped_overlay()
-            out += [summary_html(s), gr.Timer(active=False), gr.Button(interactive=bool(s and s.get("recording"))),
+            out += [summary_html(s), gr.Timer(active=False), *rec_buttons(gr, live, rec),
                     gr.Button(interactive=True), gr.skip() if last is None else last, *srv_val()]
         else:
-            out += [gr.skip()] * (5 + len(srv))
+            out += [gr.skip()] * (6 + len(srv))
         return out
 
     def on_save(on):
         s = live.session
         txt = note("Save recording applies from the next session.") \
             if s is not None and s.status == "running" else gr.skip()
-        return gr.Checkbox(label=save_label(bool(on))), txt
+        return gr.Checkbox(label=save_label(bool(on))), txt, *rec_buttons(gr, live, bool(on))
 
     def on_clear():
         vals = clear_values(live)
@@ -479,6 +498,7 @@ def build_live_tab(app, gr, job, job_timer, server=None):
             run_id = live.to_batch(s["session_id"], var, app.runs)
         except AvError as e:
             return v.note(f"{e.code}: {e.text}" + (f" ({e.detail})" if e.detail else "")), gr.skip(), gr.skip()
+        live.analysed_run = run_id                     # Improvement suggestions opens this run's suggestions
         return (note(f"Batch run {run_id} started on the recording (pose on GPU {app.cfg['gpu']['pose']}). "
                      "Its progress is on New analysis."), run_id, gr.Timer(active=True))
 
@@ -488,24 +508,31 @@ def build_live_tab(app, gr, job, job_timer, server=None):
         s = live.last_summary
         cyc = bool(running and live.session.cycles)
         return panel_html(p, app.port), log_html(p), summary_html(None if running or live.cleared else s), \
-            gr.Timer(active=running), gr.Button(interactive=bool(not running and s and s.get("recording"))), cyc, \
-            gr.Button(interactive=not running), {}
+            gr.Timer(active=running), *rec_buttons(gr, live, False), cyc, gr.Button(interactive=not running), {}
 
     cycles.change(on_cycles, [cycles, b1, b2], panel, show_progress="hidden")
     b1.release(on_borders, [b1, b2], None)
     b2.release(on_borders, [b1, b2], None)
-    start.click(on_start, [save, cycles, b1, b2], [msg, timer, panel, summary, analyse, clear, shown, *srv],
+    start.click(on_start, [save, cycles, b1, b2], [msg, timer, panel, summary, analyse, sugg, clear, shown, *srv],
                 js="(...a) => { window.avCam && window.avCam.access(); return a; }", show_progress="hidden") \
         .then(None, None, None, js="() => { window.avCam && window.avCam.recordIfLive(); }")
-    stop.click(on_stop, None, [msg, timer, panel, log, summary, analyse, clear, overlay, shown, *srv],
-               js="() => { window.avCam && window.avCam.stop(); }", show_progress="hidden")
-    timer.tick(on_tick, shown, [panel, log, shown, summary, timer, analyse, clear, overlay, *srv],
+    # After Stop and Clear the webcam component is hidden and shown again: Gradio keeps the record state of a webcam
+    # whose camera closed, and the next Start would then send no frames (frames 0). A fresh component starts like the
+    # first session.
+    stop.click(on_stop, save, [msg, timer, panel, log, summary, analyse, sugg, clear, overlay, shown, *srv],
+               js="() => { window.avCam && window.avCam.stop(); }", show_progress="hidden") \
+        .then(lambda: gr.Image(value=None, visible=False), None, cam, show_progress="hidden") \
+        .then(lambda: gr.Image(visible=True), None, cam, show_progress="hidden")
+    timer.tick(on_tick, [shown, save], [panel, log, shown, summary, timer, analyse, sugg, clear, overlay, *srv],
                show_progress="hidden")
-    save.change(on_save, save, [save, msg], show_progress="hidden")
+    save.change(on_save, save, [save, msg, analyse, sugg], show_progress="hidden")
+    sugg.click(on_sugg, None, msg, show_progress="hidden")
     clear.click(on_clear, None, [msg, overlay, panel, log, summary, cam, shown],
-                js="() => { window.avCam && window.avCam.stop(); }", show_progress="hidden")
+                js="() => { window.avCam && window.avCam.stop(); }", show_progress="hidden") \
+        .then(lambda: gr.Image(value=None, visible=False), None, cam, show_progress="hidden") \
+        .then(lambda: gr.Image(visible=True), None, cam, show_progress="hidden")
     cam.stream(on_frame, cam, overlay, stream_every=app.cfg["live"]["stream_every_s"], time_limit=None,
-               concurrency_limit=1, show_progress="hidden", trigger_mode="always_last")
+               concurrency_limit=None, show_progress="hidden", trigger_mode="multiple")
     overlay.select(on_click, None, msg, show_progress="hidden")
     analyse.click(on_analyse, variant, [msg, job, job_timer])
-    return on_load, [panel, log, summary, timer, analyse, cycles, clear, shown]
+    return on_load, [panel, log, summary, timer, analyse, sugg, cycles, clear, shown]

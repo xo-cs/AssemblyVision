@@ -60,20 +60,31 @@
       const grant = cam()?.querySelector('[title="grant webcam access"]');
       if (grant) (grant.firstElementChild || grant).click();
     },
-    // after the session started on the server: wait for the camera, then start sending frames
+    // After the session started on the server: open the camera and start the frame stream, then keep watching while
+    // the session runs. Gradio's webcam can show "recording" with no stream behind it (its record state survives a
+    // closed camera, or a stream ends early); then nothing reaches the server (frames 0). So every 2 s: if no stream
+    // frame went out (window.avStreamSent, set by the frame rate hook below), the recording is started, or toggled
+    // off and on when it claims to run. One watcher per session (a newer Start replaces it).
     async recordIfLive() {
       if (camBlocked()) return;
+      const me = (this._watch = (this._watch || 0) + 1);
       for (let i = 0; i < 300 && !document.querySelector("[data-live-status]"); i++) await sleep(100);
-      if (!liveRunning()) return;
-      for (let i = 0; i < 600; i++) {                        // up to 60 s for the permission prompt
+      let checked = performance.now();
+      while (this._watch === me) {
+        if (!liveRunning()) { if (performance.now() - checked > 8000) return; await sleep(200); continue; }
         if (state() === "no-access") this.access();
         const v = cam()?.querySelector("video");
-        if (state() === "closed" && v && v.videoWidth > 0) { recButton().click(); return; }
-        if (state() === "open" || state() === "waiting" || !liveRunning()) return;
-        await sleep(100);
+        const ready = v && v.videoWidth > 0;
+        if (state() === "closed" && ready) recButton().click();
+        await sleep(2000);
+        if (this._watch !== me || !liveRunning()) continue;
+        checked = performance.now();
+        const flowing = (window.avStreamSent || 0) > checked - 2000;
+        if (!flowing && state() === "open") { recButton().click(); await sleep(500); }    // stale: off, then on above
       }
     },
     stop() {
+      this._watch = (this._watch || 0) + 1;                   // ends the watcher of the session
       if (state() === "open" || state() === "waiting") recButton().click();
     },
   };
@@ -201,6 +212,7 @@
   const send = WebSocket.prototype.send;
   WebSocket.prototype.send = function (data) {
     if (this.url && this.url.includes("/stream/")) {
+      window.avStreamSent = performance.now();
       const el = document.querySelector("[data-live-rate]");
       const fps = el ? parseFloat(el.dataset.liveRate) : 0;
       const now = performance.now();
