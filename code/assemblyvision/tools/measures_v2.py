@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..errors import AvError
 from ..storage.files import REPO_ROOT, run_source, utc_now
 
 OUT = "measures_v2.json"
@@ -112,7 +113,7 @@ def label_frames(root: Path) -> list[int]:
     for task in ("frames", *(("frames_v2",) if L.held_out_open() else ())):
         try:
             out += [it["frame"] for it in L.gt_items(task, root.name, root)[0]]
-        except (OSError, KeyError, ValueError):
+        except (OSError, KeyError, ValueError, AvError):   # no steps.csv yet (the stage starts after tracking)
             pass
     return sorted(set(out))
 
