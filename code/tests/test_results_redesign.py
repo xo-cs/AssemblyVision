@@ -70,3 +70,29 @@ class FastStartTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneThreadPoseTest(unittest.TestCase):
+    def test_every_call_runs_on_one_thread(self):
+        import threading
+        from assemblyvision.ui.live_warm import OneThreadPose
+        seen = []
+
+        class Fake:
+            def predict(self, rgb):
+                seen.append(threading.get_ident())
+                return rgb.shape
+
+            def release(self):
+                seen.append("released")
+        m = OneThreadPose(Fake, shapes=((4, 6),))
+        out = []
+        ths = [threading.Thread(target=lambda: out.append(m.predict(__import__("numpy").zeros((2, 3, 3))))) for _ in range(3)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        self.assertEqual(out, [(2, 3, 3)] * 3)
+        self.assertEqual(len({x for x in seen}), 1)              # warm up and all predictions: the same thread
+        m.release()
+        self.assertEqual(seen[-1], "released")

@@ -46,7 +46,7 @@ from urllib.parse import quote
 from ..config import DEFAULT_LAYERS, VARIANTS, Config
 from ..errors import AvError
 from ..phases import PUBLIC_NOTE
-from ..storage.files import REPO_ROOT, SOURCES, source_root
+from ..storage.files import REPO_ROOT, SOURCES, source_root, utc_now
 from ..analysis.segmentation.base import source_label
 from ..storage.runstore import FINISHED, RunStore
 from . import views as v
@@ -297,6 +297,7 @@ class GradioApp:
                 rid, t0, failed = r["run_id"], T.monotonic(), []
                 for name, f in (("results", self.results), ("floor", self.floor_html), ("reach", self.reach_html),
                                 ("extras", self.cycle_times_html), ("3D", lambda x: self.player_html(x, "3D")),
+                                ("report", self.report_view), ("suggestions", self.suggestions_html),
                                 ("players", lambda x: PF.make_all(self.store.paths(x).root))):
                     try:
                         f(rid)
@@ -306,11 +307,58 @@ class GradioApp:
                 if took > 1.0 or failed:
                     log.info("warm %s: %.1f s%s", rid, took, f", not warmed: {failed}" if failed else "")
 
+        def live_running() -> bool:
+            s = getattr(getattr(self, "live", None), "session", None)
+            return s is not None and s.status == "running"
+
         def go():
             while True:                                # at the start, then every minute: new output is warmed too
-                warm_once()
+                self.warm_live(log)
+                if not live_running():                 # never compete with a live session for the CPU (demo, 2026-12-17)
+                    warm_once()
                 T.sleep(60)
         threading.Thread(target=go, name="av-keep-warm", daemon=True).start()
+
+    def warm_live(self, log=None) -> None:
+        """Keep the live pose model loaded and warmed (2026-12-17, demo): it is loaded when the app starts, not on the
+        first Start (about 5 s), on one long lived thread warmed for 4:3 and 16:9 frames (the first prediction of each
+        new session thread took about 2 s, ui/live_warm.py), and
+        a pending release after a Stop is cancelled, so every Start finds it ready. Only when no session runs and the
+        live GPU has the free memory a session needs; a failure is logged and the next Start loads it as before."""
+        live = getattr(self, "live", None)
+        if live is None or not hasattr(live, "_mutex"):
+            return
+        try:
+            with live._mutex:
+                if live.session is not None and live.session.status == "running":
+                    return
+                if live._release_timer is not None:
+                    live._release_timer.cancel()
+                    live._release_timer = None
+                if live._backend is not None:
+                    self._live_warm_status(True, "live pose model loaded and warmed")
+                    return
+                free = live.gpu_free(live.live["gpu"])
+                if free is not None and free < live.live["min_free_mb"]:
+                    self._live_warm_status(False, f"live GPU has only {free} MB free; Start will load the model")
+                    return
+                from .live_warm import OneThreadPose    # load, warm up and predict on one thread (live_warm.py)
+                px = int(live.live["input_px"])
+                live._backend = OneThreadPose(live.backend_factory, ((px * 3 // 4, px), (px * 9 // 16, px), (720, 1280)))
+            self._live_warm_status(True, "live pose model loaded and warmed")
+        except Exception as e:                         # never stop the app for this; Start loads the model then
+            self._live_warm_status(False, f"live pose model not warmed: {type(e).__name__}: {e}")
+            if log:
+                log.warning("live pose model not warmed: %s", e)
+
+    def _live_warm_status(self, ok: bool, text: str) -> None:
+        """logs/live_warm_<port>.json for scripts/health_check.sh (time, ok, text; no camera data)."""
+        try:
+            p = self.repo_root / "logs" / f"live_warm_{self.port}.json"
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(json.dumps({"utc": utc_now(), "ok": ok, "text": text}) + "\n")
+        except OSError:
+            pass
 
     def run_sig(self, run_id: str, files: tuple | None = None) -> tuple:
         """The modification times of the files a view of the run depends on: a cached view is made again when one of

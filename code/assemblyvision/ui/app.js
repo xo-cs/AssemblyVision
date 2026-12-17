@@ -52,6 +52,26 @@
   };
   markBlocked();
   setInterval(markBlocked, 1000);
+  // A refused camera (permission denied, no camera, camera used by another program): the request's error is kept, the
+  // watcher below then shows one message in the Camera preview box and stops the session, instead of asking again.
+  const CAM_ERRORS = {
+    NotAllowedError: "The browser did not allow the camera. Allow it for this page (camera icon in the address bar), then press Start live again.",
+    NotFoundError: "No camera was found. Connect a camera, then press Start live again.",
+    NotReadableError: "The camera is used by another program (for example a video call). Close it, then press Start live again.",
+    OverconstrainedError: "The camera does not offer a usable picture size. Choose another camera, then press Start live again.",
+  };
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && !navigator.mediaDevices._avWrapped) {
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (c) => gum(c).then((s) => { window.avCamErr = null; return s; },
+                                                         (e) => { window.avCamErr = e && e.name || "Error"; throw e; });
+    navigator.mediaDevices._avWrapped = true;
+  }
+  const camFailed = () => {
+    const note = document.querySelector(".lv-cam .lv-cam-blocked");
+    if (note) { note.textContent = CAM_ERRORS[window.avCamErr] || ("The camera could not start (" + window.avCamErr + "). Press Start live again."); note.hidden = false; }
+    const stopBtn = Array.from(document.querySelectorAll("#lv-stop, #lv-stop button")).find((b) => b.tagName === "BUTTON");
+    if (stopBtn) stopBtn.click();
+  };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   window.avCam = {
     // ask for the camera at once on the Start click (the browser may show its permission prompt)
@@ -70,8 +90,12 @@
       const me = (this._watch = (this._watch || 0) + 1);
       for (let i = 0; i < 300 && !document.querySelector("[data-live-status]"); i++) await sleep(100);
       let checked = performance.now();
+      window.avCamErr = null;
+      const note = document.querySelector(".lv-cam .lv-cam-blocked");
+      if (note && !camBlocked()) note.hidden = true;
       while (this._watch === me) {
         if (!liveRunning()) { if (performance.now() - checked > 8000) return; await sleep(200); continue; }
+        if (window.avCamErr) { camFailed(); return; }
         if (state() === "no-access") this.access();
         const v = cam()?.querySelector("video");
         const ready = v && v.videoWidth > 0;

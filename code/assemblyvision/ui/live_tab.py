@@ -25,7 +25,6 @@ Styling is in style.css (classes lv-* and av-*).
 from __future__ import annotations
 
 import base64
-import types
 
 import cv2
 import numpy as np
@@ -44,23 +43,32 @@ CAMERA_TIPS = [("Workbench", "camera in front", "cycles and hand use."),
                ("Side work", "camera at the side", "time spent bent.")]
 
 
-def live_image(gr, **kwargs):
-    """gr.Image whose output is sent as an in memory JPEG data URL, not a cached
-    file. The method is bound to this one instance: a gr.Image subclass would
-    make Gradio write a .pyi copy of this module into the source folder."""
-    from gradio.data_classes import Base64ImageData
+LIVE_IMG_ID = "lv-overlay-img"
 
-    def postprocess(self, value):
-        if value is None:
-            return None
-        img = np.asarray(value)
-        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
-        if not ok:
-            return None
-        return Base64ImageData(url="data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode())
-    img = gr.Image(**kwargs)
-    img.postprocess = types.MethodType(postprocess, img)
-    return img
+
+def live_image(gr, **kwargs):
+    """gr.Image whose output is sent as an in memory JPEG data URL, not a cached file (no camera frame on disk, and no
+    WebP encode and file write on the frame path). Gradio may postprocess with a per session copy of the component
+    (blocks.postprocess_data uses state[block._id]), so an override on this one instance is lost; the Image class
+    method is wrapped instead and acts only for the element with LIVE_IMG_ID, which every copy keeps. Not a gr.Image
+    subclass: that would make Gradio write a .pyi copy of this module into the source folder."""
+    from gradio.data_classes import Base64ImageData
+    if not getattr(gr.Image, "_av_live_jpeg", False):
+        original = gr.Image.postprocess
+
+        def postprocess(self, value):
+            if getattr(self, "elem_id", None) != LIVE_IMG_ID:
+                return original(self, value)
+            if value is None:
+                return None
+            img = np.asarray(value)
+            ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if not ok:
+                return None
+            return Base64ImageData(url="data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode())
+        gr.Image.postprocess = postprocess
+        gr.Image._av_live_jpeg = True
+    return gr.Image(elem_id=LIVE_IMG_ID, **kwargs)
 
 
 def station_choices() -> list[tuple[str, str]]:
